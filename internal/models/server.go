@@ -37,7 +37,6 @@ type Server struct {
 
 var (
 	ErrVPNFieldEmpty           = errors.New("vpn field is empty")
-	ErrHostnameFieldEmpty      = errors.New("hostname field is empty")
 	ErrIPsFieldEmpty           = errors.New("ips field is empty")
 	ErrNoNetworkProtocol       = errors.New("both TCP and UDP fields are false for OpenVPN")
 	ErrNetworkProtocolSet      = errors.New("no network protocol should be set")
@@ -48,8 +47,6 @@ func (s *Server) HasMinimumInformation() (err error) {
 	switch {
 	case s.VPN == "":
 		return ErrVPNFieldEmpty
-	case s.Hostname == "":
-		return ErrHostnameFieldEmpty
 	case len(s.IPs) == 0:
 		return ErrIPsFieldEmpty
 	case s.VPN == vpn.Wireguard && (s.TCP || s.UDP):

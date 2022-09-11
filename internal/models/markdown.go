@@ -26,6 +26,7 @@ const (
 	hostnameHeader    = "Hostname"
 	ispHeader         = "ISP"
 	multiHopHeader    = "MultiHop"
+	nameHeader        = "Name"
 	numberHeader      = "Number"
 	ownedHeader       = "Owned"
 	portForwardHeader = "Port forwarding"
@@ -57,6 +58,8 @@ func (s *Server) ToMarkdown(headers ...string) (markdown string) {
 			fields[i] = s.ISP
 		case multiHopHeader:
 			fields[i] = boolToMarkdown(s.MultiHop)
+		case nameHeader:
+			fields[i] = s.ServerName
 		case numberHeader:
 			fields[i] = fmt.Sprint(s.Number)
 		case ownedHeader:
@@ -98,6 +101,8 @@ func (s *Servers) ToMarkdown(vpnProvider string) (markdown string) {
 
 func getMarkdownHeaders(vpnProvider string) (headers []string) {
 	switch vpnProvider {
+	case providers.Airvpn:
+		return []string{regionHeader, countryHeader, cityHeader, nameHeader}
 	case providers.Cyberghost:
 		return []string{countryHeader, hostnameHeader, tcpHeader, udpHeader}
 	case providers.Expressvpn:

@@ -41,6 +41,7 @@ body:
       label: VPN service provider
       options:
         - Custom
+        - AirVPN
         - Cyberghost
         - ExpressVPN
         - FastestVPN
