@@ -2,22 +2,22 @@ package wireguard
 
 import (
 	"fmt"
-	"net"
-
-	"github.com/qdm12/gluetun/internal/netlink"
+	"net/netip"
 )
 
-func (w *Wireguard) addAddresses(link netlink.Link,
-	addresses []*net.IPNet) (err error) {
-	for _, ipNet := range addresses {
-		address := &netlink.Addr{
-			IPNet: ipNet,
+func AddAddresses(linkIndex uint32,
+	addresses []netip.Prefix, ipv6 bool,
+	netlink NetLinker,
+) (err error) {
+	for _, address := range addresses {
+		if !ipv6 && address.Addr().Is6() {
+			continue
 		}
 
-		err = w.netlink.AddrAdd(link, address)
+		err = netlink.AddrReplace(linkIndex, address)
 		if err != nil {
-			return fmt.Errorf("%w: when adding address %s to link %s",
-				err, address, link.Attrs().Name)
+			return fmt.Errorf("%w: when adding address %s to link with index %d",
+				err, address, linkIndex)
 		}
 	}
 

@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qdm12/govalid/address"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -44,7 +43,6 @@ func Test_Settings_SetDefaults(t *testing.T) {
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -87,75 +85,12 @@ func Test_Settings_Copy(t *testing.T) {
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			copied := testCase.settings.Copy()
 
 			assert.Equal(t, testCase.expected, copied)
-		})
-	}
-}
-
-func Test_Settings_MergeWith(t *testing.T) {
-	t.Parallel()
-
-	someHandler := http.NewServeMux()
-	someLogger := &testLogger{}
-
-	testCases := map[string]struct {
-		settings Settings
-		other    Settings
-		expected Settings
-	}{
-		"merge empty with empty": {},
-		"merge empty with filled": {
-			other: Settings{
-				Address:           ":8001",
-				Handler:           someHandler,
-				Logger:            someLogger,
-				ReadHeaderTimeout: time.Second,
-				ReadTimeout:       time.Second,
-				ShutdownTimeout:   time.Second,
-			},
-			expected: Settings{
-				Address:           ":8001",
-				Handler:           someHandler,
-				Logger:            someLogger,
-				ReadHeaderTimeout: time.Second,
-				ReadTimeout:       time.Second,
-				ShutdownTimeout:   time.Second,
-			},
-		},
-		"merge filled with empty": {
-			settings: Settings{
-				Address:           ":8001",
-				Handler:           someHandler,
-				Logger:            someLogger,
-				ReadHeaderTimeout: time.Second,
-				ReadTimeout:       time.Second,
-				ShutdownTimeout:   time.Second,
-			},
-			expected: Settings{
-				Address:           ":8001",
-				Handler:           someHandler,
-				Logger:            someLogger,
-				ReadHeaderTimeout: time.Second,
-				ReadTimeout:       time.Second,
-				ShutdownTimeout:   time.Second,
-			},
-		},
-	}
-
-	for name, testCase := range testCases {
-		testCase := testCase
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			testCase.settings.MergeWith(testCase.other)
-
-			assert.Equal(t, testCase.expected, testCase.settings)
 		})
 	}
 }
@@ -235,7 +170,6 @@ func Test_Settings_OverrideWith(t *testing.T) {
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -254,30 +188,26 @@ func Test_Settings_Validate(t *testing.T) {
 
 	testCases := map[string]struct {
 		settings   Settings
-		errWrapped error
 		errMessage string
 	}{
-		"bad address": {
+		"bad_address": {
 			settings: Settings{
-				Address: "noport",
+				Address: "address:notanint",
 			},
-			errWrapped: address.ErrValueNotValid,
-			errMessage: "value is not valid: address noport: missing port in address",
+			errMessage: "port value is not an integer: notanint",
 		},
 		"nil handler": {
 			settings: Settings{
 				Address: ":8000",
 			},
-			errWrapped: ErrHandlerIsNotSet,
-			errMessage: ErrHandlerIsNotSet.Error(),
+			errMessage: "HTTP handler cannot be left unset",
 		},
 		"nil logger": {
 			settings: Settings{
 				Address: ":8000",
 				Handler: someHandler,
 			},
-			errWrapped: ErrLoggerIsNotSet,
-			errMessage: ErrLoggerIsNotSet.Error(),
+			errMessage: "logger cannot be left unset",
 		},
 		"read header timeout too small": {
 			settings: Settings{
@@ -286,7 +216,6 @@ func Test_Settings_Validate(t *testing.T) {
 				Logger:            someLogger,
 				ReadHeaderTimeout: time.Nanosecond,
 			},
-			errWrapped: ErrReadHeaderTimeoutTooSmall,
 			errMessage: "read header timeout is too small: 1ns must be at least 1ms",
 		},
 		"read timeout too small": {
@@ -297,7 +226,6 @@ func Test_Settings_Validate(t *testing.T) {
 				ReadHeaderTimeout: time.Millisecond,
 				ReadTimeout:       time.Nanosecond,
 			},
-			errWrapped: ErrReadTimeoutTooSmall,
 			errMessage: "read timeout is too small: 1ns must be at least 1ms",
 		},
 		"shutdown timeout too small": {
@@ -309,7 +237,6 @@ func Test_Settings_Validate(t *testing.T) {
 				ReadTimeout:       time.Millisecond,
 				ShutdownTimeout:   time.Millisecond,
 			},
-			errWrapped: ErrShutdownTimeoutTooSmall,
 			errMessage: "shutdown timeout is too small: 1ms must be at least 5ms",
 		},
 		"valid settings": {
@@ -325,15 +252,15 @@ func Test_Settings_Validate(t *testing.T) {
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			err := testCase.settings.Validate()
 
-			assert.ErrorIs(t, err, testCase.errWrapped)
-			if err != nil {
+			if testCase.errMessage != "" {
 				assert.EqualError(t, err, testCase.errMessage)
+			} else {
+				assert.NoError(t, err)
 			}
 		})
 	}
@@ -362,7 +289,6 @@ func Test_Settings_String(t *testing.T) {
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 

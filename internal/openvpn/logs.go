@@ -46,13 +46,13 @@ Your credentials might be wrong 🤨
 
 `
 		level = levelError
-	case strings.Contains(s, "TLS Error: TLS key negotiation failed to occur within 60 seconds (check your network connectivity)"): //nolint:lll
+	case strings.Contains(s, "TLS Error: TLS key negotiation failed to occur within 20 seconds (check your network connectivity)"): //nolint:lll
 		filtered = s + `
 🚒🚒🚒🚒🚒🚨🚨🚨🚨🚨🚨🚒🚒🚒🚒🚒
 That error usually happens because either:
 
 1. The VPN server IP address you are trying to connect to is no longer valid 🔌
-   Update your server information using https://github.com/qdm12/gluetun/wiki/Updating-Servers
+   Check out https://github.com/qdm12/gluetun-wiki/blob/main/setup/servers.md#update-the-vpn-servers-list
 
 2. The VPN server crashed 💥, try changing your VPN servers filtering options such as SERVER_REGIONS
 
@@ -65,6 +65,16 @@ That error usually happens because either:
 		filtered = s
 		level = levelInfo
 	}
-	filtered = constants.ColorOpenvpn().Sprintf(filtered)
+
+	switch {
+	case filtered == "RTNETLINK answers: File exists":
+		filtered = "OpenVPN tried to add an IP route which already exists (" + filtered + ")"
+		level = levelWarn
+	case strings.HasPrefix(filtered, "Linux route add command failed: "):
+		filtered = "Previous error details: " + filtered
+		level = levelWarn
+	}
+
+	filtered = constants.ColorOpenvpn().Sprint(filtered)
 	return filtered, level
 }

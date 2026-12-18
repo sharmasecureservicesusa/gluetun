@@ -1,7 +1,7 @@
 package updater
 
 import (
-	"net"
+	"net/netip"
 
 	"github.com/qdm12/gluetun/internal/constants/vpn"
 	"github.com/qdm12/gluetun/internal/models"
@@ -10,7 +10,8 @@ import (
 type hostToServers map[string][]models.Server
 
 func (hts hostToServers) addOpenVPN(host, region, country, city,
-	retroLoc string, tcp, udp bool) {
+	retroLoc string, tcp, udp bool,
+) {
 	// Check for existing server for this host and OpenVPN.
 	servers := hts[host]
 	for i, existingServer := range servers {
@@ -43,7 +44,8 @@ func (hts hostToServers) addOpenVPN(host, region, country, city,
 }
 
 func (hts hostToServers) addWireguard(host, region, country, city, retroLoc,
-	wgPubKey string) {
+	wgPubKey string,
+) {
 	// Check for existing server for this host and Wireguard.
 	servers := hts[host]
 	for _, existingServer := range servers {
@@ -75,7 +77,7 @@ func (hts hostToServers) toHostsSlice() (hosts []string) {
 	return hosts
 }
 
-func (hts hostToServers) adaptWithIPs(hostToIPs map[string][]net.IP) {
+func (hts hostToServers) adaptWithIPs(hostToIPs map[string][]netip.Addr) {
 	for host, IPs := range hostToIPs {
 		servers := hts[host]
 		for i := range servers {

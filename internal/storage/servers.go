@@ -2,6 +2,8 @@ package storage
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/qdm12/gluetun/internal/constants/providers"
@@ -10,12 +12,12 @@ import (
 
 // SetServers sets the given servers for the given provider
 // in the storage in-memory map and saves all the servers
-// to file.
+// to files.
 // Note the servers given are not copied so the caller must
 // NOT MUTATE them after calling this method.
 func (s *Storage) SetServers(provider string, servers []models.Server) (err error) {
 	if provider == providers.Custom {
-		return
+		return nil
 	}
 
 	s.mergedMutex.Lock()
@@ -26,34 +28,25 @@ func (s *Storage) SetServers(provider string, servers []models.Server) (err erro
 	serversObject.Servers = servers
 	s.mergedServers.ProviderToServers[provider] = serversObject
 
-	err = s.flushToFile(s.filepath)
+	if !s.disk {
+		return nil
+	}
+
+	manifestPath := filepath.Join(s.directoryPath, manifestFilename)
+	err = s.flushToFile(manifestPath)
 	if err != nil {
-		return fmt.Errorf("cannot save servers to file: %w", err)
+		return fmt.Errorf("saving servers to file: %w", err)
+	}
+
+	if !s.hasLegacy() {
+		return nil
+	}
+	s.logger.Infof("removing legacy %s which is now migrated to %s", s.legacyFilepath, s.directoryPath)
+	err = os.Remove(s.legacyFilepath)
+	if err != nil {
+		s.logger.Warn("failed removing legacy servers file " + s.legacyFilepath + ": " + err.Error())
 	}
 	return nil
-}
-
-// GetServerByName returns the server for the given provider
-// and server name. It returns `ok` as false if the server is
-// not found. The returned server is also deep copied so it is
-// safe for mutation and/or thread safe use.
-func (s *Storage) GetServerByName(provider, name string) (
-	server models.Server, ok bool) {
-	if provider == providers.Custom {
-		return server, false
-	}
-
-	s.mergedMutex.RLock()
-	defer s.mergedMutex.RUnlock()
-
-	serversObject := s.getMergedServersObject(provider)
-	for _, server := range serversObject.Servers {
-		if server.ServerName == name {
-			return copyServer(server), true
-		}
-	}
-
-	return server, false
 }
 
 // GetServersCount returns the number of servers for the provider given.
@@ -69,22 +62,22 @@ func (s *Storage) GetServersCount(provider string) (count int) {
 	return len(serversObject.Servers)
 }
 
-// FormatToMarkdown Markdown formats the servers for the provider given
+// Format formats the servers for the provider using the format given
 // and returns the resulting string.
-func (s *Storage) FormatToMarkdown(provider string) (formatted string) {
+func (s *Storage) Format(provider, format string) (formatted string, err error) {
 	if provider == providers.Custom {
-		return ""
+		return "", nil
 	}
 
 	s.mergedMutex.RLock()
 	defer s.mergedMutex.RUnlock()
 
 	serversObject := s.getMergedServersObject(provider)
-	formatted = serversObject.ToMarkdown(provider)
-	return formatted
+	return serversObject.Format(provider, format)
 }
 
-// GetServersCount returns the number of servers for the provider given.
+// ServersAreEqual returns whether the servers for the provider
+// in storage are equal to the servers slice given.
 func (s *Storage) ServersAreEqual(provider string, servers []models.Server) (equal bool) {
 	if provider == providers.Custom {
 		return true
@@ -112,8 +105,7 @@ func (s *Storage) ServersAreEqual(provider string, servers []models.Server) (equ
 func (s *Storage) getMergedServersObject(provider string) (serversObject models.Servers) {
 	serversObject, ok := s.mergedServers.ProviderToServers[provider]
 	if !ok {
-		panic(fmt.Sprintf("provider %s not found in hardcoded servers map; "+
-			"did you add the provider key in the embedded servers.json?", provider))
+		panicOnProviderMissingHardcoded(provider)
 	}
 	return serversObject
 }

@@ -1,7 +1,6 @@
 package updater
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -9,10 +8,9 @@ import (
 	"golang.org/x/text/cases"
 )
 
-var errCountryCodeUnknown = errors.New("country code is unknown")
-
 func parseFilename(fileName, hostname string, titleCaser cases.Caser) (
-	country, city string, err error) {
+	country, city string, err error,
+) {
 	const prefix = "ipvanish-"
 	s := strings.TrimPrefix(fileName, prefix)
 
@@ -27,7 +25,7 @@ func parseFilename(fileName, hostname string, titleCaser cases.Caser) (
 	countryCode := strings.ToLower(parts[0])
 	country, ok := countryCodes[countryCode]
 	if !ok {
-		return "", "", fmt.Errorf("%w: %s", errCountryCodeUnknown, countryCode)
+		return "", "", fmt.Errorf("country code is unknown: %s", countryCode)
 	}
 	country = titleCaser.String(country)
 

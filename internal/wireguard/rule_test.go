@@ -4,91 +4,75 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/qdm12/gluetun/internal/netlink"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/sys/unix"
+	"go.uber.org/mock/gomock"
 )
 
-func Test_Wireguard_addRule(t *testing.T) {
+func Test_AddRule(t *testing.T) {
 	t.Parallel()
 
-	const rulePriority = 987
-	const firewallMark = 456
-	const family = unix.AF_INET
+	const rulePriority uint32 = 987
+	const firewallMark uint32 = 456
+	const family = netlink.FamilyV4
 
 	errDummy := errors.New("dummy")
 
 	testCases := map[string]struct {
-		expectedRule *netlink.Rule
+		expectedRule netlink.Rule
 		ruleAddErr   error
 		err          error
 		ruleDelErr   error
 		cleanupErr   error
 	}{
 		"success": {
-			expectedRule: &netlink.Rule{
-				Invert:            true,
-				Priority:          rulePriority,
-				Mark:              firewallMark,
-				Table:             firewallMark,
-				Mask:              -1,
-				Goto:              -1,
-				Flow:              -1,
-				SuppressIfgroup:   -1,
-				SuppressPrefixlen: -1,
-				Family:            family,
+			expectedRule: netlink.Rule{
+				Priority: ptrTo(rulePriority),
+				Mark:     ptrTo(firewallMark),
+				Table:    firewallMark,
+				Family:   family,
+				Flags:    netlink.FlagInvert,
+				Action:   netlink.ActionToTable,
 			},
 		},
 		"rule add error": {
-			expectedRule: &netlink.Rule{
-				Invert:            true,
-				Priority:          rulePriority,
-				Mark:              firewallMark,
-				Table:             firewallMark,
-				Mask:              -1,
-				Goto:              -1,
-				Flow:              -1,
-				SuppressIfgroup:   -1,
-				SuppressPrefixlen: -1,
-				Family:            family,
+			expectedRule: netlink.Rule{
+				Priority: ptrTo(rulePriority),
+				Mark:     ptrTo(firewallMark),
+				Table:    firewallMark,
+				Family:   family,
+				Flags:    netlink.FlagInvert,
+				Action:   netlink.ActionToTable,
 			},
 			ruleAddErr: errDummy,
-			err:        errors.New("cannot add rule ip rule 987: from all to all table 456: dummy"),
+			err:        errors.New("adding ip rule 987: from all to all table 456: dummy"),
 		},
 		"rule delete error": {
-			expectedRule: &netlink.Rule{
-				Invert:            true,
-				Priority:          rulePriority,
-				Mark:              firewallMark,
-				Table:             firewallMark,
-				Mask:              -1,
-				Goto:              -1,
-				Flow:              -1,
-				SuppressIfgroup:   -1,
-				SuppressPrefixlen: -1,
-				Family:            family,
+			expectedRule: netlink.Rule{
+				Priority: ptrTo(rulePriority),
+				Mark:     ptrTo(firewallMark),
+				Table:    firewallMark,
+				Family:   family,
+				Flags:    netlink.FlagInvert,
+				Action:   netlink.ActionToTable,
 			},
 			ruleDelErr: errDummy,
-			cleanupErr: errors.New("cannot delete rule ip rule 987: from all to all table 456: dummy"),
+			cleanupErr: errors.New("deleting rule ip rule 987: from all to all table 456: dummy"),
 		},
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctrl := gomock.NewController(t)
 
 			netLinker := NewMockNetLinker(ctrl)
-			wg := Wireguard{
-				netlink: netLinker,
-			}
 
 			netLinker.EXPECT().RuleAdd(testCase.expectedRule).
 				Return(testCase.ruleAddErr)
-			cleanup, err := wg.addRule(rulePriority, firewallMark, family)
+			cleanup, err := AddRule(rulePriority, firewallMark, family,
+				netLinker, nil)
 			if testCase.err != nil {
 				require.Error(t, err)
 				assert.Equal(t, testCase.err.Error(), err.Error())

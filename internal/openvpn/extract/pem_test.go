@@ -1,6 +1,7 @@
 package extract
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,17 +13,22 @@ func Test_PEM(t *testing.T) {
 	testCases := map[string]struct {
 		b           []byte
 		encodedData string
-		errWrapped  error
 		errMessage  string
 	}{
 		"no input": {
-			errWrapped: errPEMDecode,
 			errMessage: "cannot decode PEM encoded block",
 		},
 		"bad input": {
 			b:          []byte{1, 2, 3},
-			errWrapped: errPEMDecode,
 			errMessage: "cannot decode PEM encoded block",
+		},
+		"valid data with extras": {
+			b: bytes.Join([][]byte{
+				{1, 2, 3},
+				[]byte(validCertPEM),
+				{4, 5, 6},
+			}, []byte("\n")),
+			encodedData: validCertData,
 		},
 		"valid data": {
 			b:           []byte(validCertPEM),
@@ -31,16 +37,16 @@ func Test_PEM(t *testing.T) {
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			encodedData, err := PEM(testCase.b)
 
 			assert.Equal(t, testCase.encodedData, encodedData)
-			assert.ErrorIs(t, err, testCase.errWrapped)
-			if testCase.errWrapped != nil {
+			if testCase.errMessage != "" {
 				assert.EqualError(t, err, testCase.errMessage)
+			} else {
+				assert.NoError(t, err)
 			}
 		})
 	}

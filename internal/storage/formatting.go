@@ -1,20 +1,18 @@
 package storage
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/qdm12/gluetun/internal/configuration/settings"
 	"github.com/qdm12/gluetun/internal/constants"
+	"github.com/qdm12/gluetun/internal/constants/vpn"
 )
 
 func commaJoin(slice []string) string {
 	return strings.Join(slice, ", ")
 }
-
-var ErrNoServerFound = errors.New("no server found")
 
 func noServerFoundError(selection settings.ServerSelection) (err error) {
 	var messageParts []string
@@ -22,7 +20,7 @@ func noServerFoundError(selection settings.ServerSelection) (err error) {
 	messageParts = append(messageParts, "VPN "+selection.VPN)
 
 	protocol := constants.UDP
-	if *selection.OpenVPN.TCP {
+	if selection.OpenVPN.Protocol == constants.TCP {
 		protocol = constants.TCP
 	}
 	messageParts = append(messageParts, "protocol "+protocol)
@@ -34,6 +32,16 @@ func noServerFoundError(selection settings.ServerSelection) (err error) {
 		messageParts = append(messageParts, part)
 	default:
 		part := "countries " + commaJoin(selection.Countries)
+		messageParts = append(messageParts, part)
+	}
+
+	switch len(selection.Categories) {
+	case 0:
+	case 1:
+		part := "category " + selection.Categories[0]
+		messageParts = append(messageParts, part)
+	default:
+		part := "categories " + commaJoin(selection.Categories)
 		messageParts = append(messageParts, part)
 	}
 
@@ -105,11 +113,6 @@ func noServerFoundError(selection settings.ServerSelection) (err error) {
 		messageParts = append(messageParts, part)
 	}
 
-	if *selection.OpenVPN.PIAEncPreset != "" {
-		part := "encryption preset " + *selection.OpenVPN.PIAEncPreset
-		messageParts = append(messageParts, part)
-	}
-
 	if *selection.FreeOnly {
 		messageParts = append(messageParts, "free tier only")
 	}
@@ -118,7 +121,36 @@ func noServerFoundError(selection settings.ServerSelection) (err error) {
 		messageParts = append(messageParts, "premium tier only")
 	}
 
+	if *selection.StreamOnly {
+		messageParts = append(messageParts, "stream only")
+	}
+
+	if *selection.MultiHopOnly {
+		messageParts = append(messageParts, "multihop only")
+	}
+
+	if *selection.PortForwardOnly {
+		messageParts = append(messageParts, "port forwarding only")
+	}
+
+	if *selection.SecureCoreOnly {
+		messageParts = append(messageParts, "secure core only")
+	}
+
+	if *selection.TorOnly {
+		messageParts = append(messageParts, "tor only")
+	}
+
+	targetIP := selection.OpenVPN.EndpointIP
+	if selection.VPN == vpn.Wireguard {
+		targetIP = selection.Wireguard.EndpointIP
+	}
+	if targetIP.IsValid() {
+		messageParts = append(messageParts,
+			"target ip address "+targetIP.String())
+	}
+
 	message := "for " + strings.Join(messageParts, "; ")
 
-	return fmt.Errorf("%w: %s", ErrNoServerFound, message)
+	return fmt.Errorf("no server found: %s", message)
 }

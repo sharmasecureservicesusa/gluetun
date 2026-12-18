@@ -1,7 +1,6 @@
 package protonvpn
 
 import (
-	"math/rand"
 	"net/http"
 
 	"github.com/qdm12/gluetun/internal/constants/providers"
@@ -12,19 +11,18 @@ import (
 
 type Provider struct {
 	storage    common.Storage
-	randSource rand.Source
-	utils.NoPortForwarder
+	connPicker *utils.ConnectionPicker
 	common.Fetcher
+	internalToExternalPorts map[uint16]uint16
 }
 
-func New(storage common.Storage, randSource rand.Source,
-	client *http.Client, updaterWarner common.Warner,
-	parallelResolver common.ParallelResolver) *Provider {
+func New(storage common.Storage, client *http.Client, updaterWarner common.Warner,
+	email, password, totpSecret, totpCode string,
+) *Provider {
 	return &Provider{
-		storage:         storage,
-		randSource:      randSource,
-		NoPortForwarder: utils.NewNoPortForwarding(providers.Protonvpn),
-		Fetcher:         updater.New(client, updaterWarner),
+		storage:    storage,
+		connPicker: utils.NewConnectionPicker(),
+		Fetcher:    updater.New(client, updaterWarner, email, password, totpSecret, totpCode),
 	}
 }
 

@@ -1,7 +1,7 @@
 package updater
 
 import (
-	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/qdm12/gluetun/internal/constants/vpn"
@@ -87,7 +87,6 @@ func Test_hostToServer_add(t *testing.T) {
 		},
 	}
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			testCase.initialHTS.add(testCase.host, testCase.country, testCase.city, testCase.tcp, testCase.udp)
@@ -121,7 +120,6 @@ func Test_hostToServer_toHostsSlice(t *testing.T) {
 		},
 	}
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			hosts := testCase.hts.toHostsSlice()
@@ -134,17 +132,17 @@ func Test_hostToServer_adaptWithIPs(t *testing.T) {
 	t.Parallel()
 	testCases := map[string]struct {
 		initialHTS  hostToServer
-		hostToIPs   map[string][]net.IP
+		hostToIPs   map[string][]netip.Addr
 		expectedHTS hostToServer
 	}{
 		"create server": {
 			initialHTS: hostToServer{},
-			hostToIPs: map[string][]net.IP{
-				"A": {{1, 2, 3, 4}},
+			hostToIPs: map[string][]netip.Addr{
+				"A": {netip.AddrFrom4([4]byte{1, 2, 3, 4})},
 			},
 			expectedHTS: hostToServer{
 				"A": models.Server{
-					IPs: []net.IP{{1, 2, 3, 4}},
+					IPs: []netip.Addr{netip.AddrFrom4([4]byte{1, 2, 3, 4})},
 				},
 			},
 		},
@@ -154,13 +152,13 @@ func Test_hostToServer_adaptWithIPs(t *testing.T) {
 					Country: "country",
 				},
 			},
-			hostToIPs: map[string][]net.IP{
-				"A": {{1, 2, 3, 4}},
+			hostToIPs: map[string][]netip.Addr{
+				"A": {netip.AddrFrom4([4]byte{1, 2, 3, 4})},
 			},
 			expectedHTS: hostToServer{
 				"A": models.Server{
 					Country: "country",
-					IPs:     []net.IP{{1, 2, 3, 4}},
+					IPs:     []netip.Addr{netip.AddrFrom4([4]byte{1, 2, 3, 4})},
 				},
 			},
 		},
@@ -170,12 +168,11 @@ func Test_hostToServer_adaptWithIPs(t *testing.T) {
 					Country: "country",
 				},
 			},
-			hostToIPs:   map[string][]net.IP{},
+			hostToIPs:   map[string][]netip.Addr{},
 			expectedHTS: hostToServer{},
 		},
 	}
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			testCase.initialHTS.adaptWithIPs(testCase.hostToIPs)
@@ -206,7 +203,6 @@ func Test_hostToServer_toServersSlice(t *testing.T) {
 		},
 	}
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			servers := testCase.hts.toServersSlice()

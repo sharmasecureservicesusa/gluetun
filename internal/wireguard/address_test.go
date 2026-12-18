@@ -2,86 +2,89 @@ package wireguard
 
 import (
 	"errors"
-	"net"
+	"net/netip"
 	"testing"
 
-	"github.com/golang/mock/gomock"
-	"github.com/qdm12/gluetun/internal/netlink"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
-func Test_Wireguard_addAddresses(t *testing.T) {
+func Test_AddAddresses(t *testing.T) {
 	t.Parallel()
 
-	ipNetOne := &net.IPNet{IP: net.IPv4(1, 2, 3, 4), Mask: net.IPv4Mask(255, 255, 255, 255)}
-	ipNetTwo := &net.IPNet{IP: net.IPv4(4, 5, 6, 7), Mask: net.IPv4Mask(255, 255, 255, 128)}
-
-	newLink := func() netlink.Link {
-		linkAttrs := netlink.NewLinkAttrs()
-		linkAttrs.Name = "a_bridge"
-		return &netlink.Bridge{
-			LinkAttrs: linkAttrs,
-		}
-	}
+	ipNetOne := netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 2, 3, 4}), 32)
+	ipNetTwo := netip.PrefixFrom(netip.MustParseAddr("::1234"), 64)
 
 	errDummy := errors.New("dummy")
 
 	testCases := map[string]struct {
-		link          netlink.Link
-		addrs         []*net.IPNet
-		expectedAddrs []*netlink.Addr
-		addrAddErrs   []error
-		err           error
+		linkIndex      uint32
+		addrs          []netip.Prefix
+		ipv6           bool
+		netlinkBuilder func(ctrl *gomock.Controller, linkIndex uint32) *MockNetLinker
+		err            error
 	}{
 		"success": {
-			link:  newLink(),
-			addrs: []*net.IPNet{ipNetOne, ipNetTwo},
-			expectedAddrs: []*netlink.Addr{
-				{IPNet: ipNetOne}, {IPNet: ipNetTwo},
+			linkIndex: 1,
+			addrs:     []netip.Prefix{ipNetOne, ipNetTwo},
+			ipv6:      true,
+			netlinkBuilder: func(ctrl *gomock.Controller, linkIndex uint32) *MockNetLinker {
+				netLinker := NewMockNetLinker(ctrl)
+				firstCall := netLinker.EXPECT().
+					AddrReplace(linkIndex, ipNetOne).
+					Return(nil)
+				netLinker.EXPECT().
+					AddrReplace(linkIndex, ipNetTwo).
+					Return(nil).After(firstCall)
+				return netLinker
 			},
-			addrAddErrs: []error{nil, nil},
 		},
 		"first add error": {
-			link:  newLink(),
-			addrs: []*net.IPNet{ipNetOne, ipNetTwo},
-			expectedAddrs: []*netlink.Addr{
-				{IPNet: ipNetOne},
+			linkIndex: 1,
+			addrs:     []netip.Prefix{ipNetOne, ipNetTwo},
+			ipv6:      true,
+			netlinkBuilder: func(ctrl *gomock.Controller, linkIndex uint32) *MockNetLinker {
+				netLinker := NewMockNetLinker(ctrl)
+				netLinker.EXPECT().
+					AddrReplace(linkIndex, ipNetOne).
+					Return(errDummy)
+				return netLinker
 			},
-			addrAddErrs: []error{errDummy},
-			err:         errors.New("dummy: when adding address 1.2.3.4/32 to link a_bridge"),
+			err: errors.New("dummy: when adding address 1.2.3.4/32 to link with index 1"),
 		},
 		"second add error": {
-			link:  newLink(),
-			addrs: []*net.IPNet{ipNetOne, ipNetTwo},
-			expectedAddrs: []*netlink.Addr{
-				{IPNet: ipNetOne}, {IPNet: ipNetTwo},
+			linkIndex: 1,
+			addrs:     []netip.Prefix{ipNetOne, ipNetTwo},
+			ipv6:      true,
+			netlinkBuilder: func(ctrl *gomock.Controller, linkIndex uint32) *MockNetLinker {
+				netLinker := NewMockNetLinker(ctrl)
+				firstCall := netLinker.EXPECT().
+					AddrReplace(linkIndex, ipNetOne).
+					Return(nil)
+				netLinker.EXPECT().
+					AddrReplace(linkIndex, ipNetTwo).
+					Return(errDummy).After(firstCall)
+				return netLinker
 			},
-			addrAddErrs: []error{nil, errDummy},
-			err:         errors.New("dummy: when adding address 4.5.6.7/25 to link a_bridge"),
+			err: errors.New("dummy: when adding address ::1234/64 to link with index 1"),
+		},
+		"ignore IPv6": {
+			addrs: []netip.Prefix{ipNetTwo},
+			netlinkBuilder: func(_ *gomock.Controller, _ uint32) *MockNetLinker {
+				return NewMockNetLinker(nil)
+			},
 		},
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctrl := gomock.NewController(t)
 
-			require.Equal(t, len(testCase.expectedAddrs), len(testCase.addrAddErrs))
+			netlink := testCase.netlinkBuilder(ctrl, testCase.linkIndex)
 
-			netLinker := NewMockNetLinker(ctrl)
-			wg := Wireguard{
-				netlink: netLinker,
-			}
-
-			for i := range testCase.expectedAddrs {
-				netLinker.EXPECT().
-					AddrAdd(testCase.link, testCase.expectedAddrs[i]).
-					Return(testCase.addrAddErrs[i])
-			}
-
-			err := wg.addAddresses(testCase.link, testCase.addrs)
+			err := AddAddresses(testCase.linkIndex, testCase.addrs, testCase.ipv6, netlink)
 
 			if testCase.err != nil {
 				require.Error(t, err)

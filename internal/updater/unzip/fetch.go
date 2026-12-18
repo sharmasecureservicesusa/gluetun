@@ -2,21 +2,25 @@ package unzip
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 )
 
-var (
-	ErrHTTPStatusCodeNotOK = errors.New("HTTP status code not OK")
-)
-
 func (u *Unzipper) FetchAndExtract(ctx context.Context, url string) (
-	contents map[string][]byte, err error) {
+	contents map[string][]byte, err error,
+) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
+	}
+	if userAgent, ok := ctx.Value(userAgentContextKey).(string); ok && userAgent != "" {
+		request.Header.Set("User-Agent", userAgent)
+	} else {
+		request.Header.Set("User-Agent", "gluetun")
+	}
+	if _, ok := ctx.Value(browserNavigationContextKey).(struct{}); ok {
+		request.Header.Set("Sec-Fetch-Mode", "navigate")
 	}
 
 	response, err := u.client.Do(request)
@@ -26,7 +30,7 @@ func (u *Unzipper) FetchAndExtract(ctx context.Context, url string) (
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: %s: %d %s", ErrHTTPStatusCodeNotOK,
+		return nil, fmt.Errorf("HTTP status code not OK: %s: %d %s",
 			url, response.StatusCode, response.Status)
 	}
 

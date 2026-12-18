@@ -4,15 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-)
-
-var (
-	ErrHTTPStatusCodeNotOK = errors.New("HTTP status code not OK")
+	"net/netip"
 )
 
 type apiData struct {
@@ -31,13 +26,14 @@ type regionData struct {
 }
 
 type serverData struct {
-	IP net.IP `json:"ip"`
-	CN string `json:"cn"`
+	IP netip.Addr `json:"ip"`
+	CN string     `json:"cn"`
 }
 
 func fetchAPI(ctx context.Context, client *http.Client) (
-	data apiData, err error) {
-	const url = "https://serverlist.piaservers.net/vpninfo/servers/v5"
+	data apiData, err error,
+) {
+	const url = "https://serverlist.piaservers.net/vpninfo/servers/v7"
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -51,7 +47,7 @@ func fetchAPI(ctx context.Context, client *http.Client) (
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		return data, fmt.Errorf("%w: %d %s", ErrHTTPStatusCodeNotOK,
+		return data, fmt.Errorf("HTTP status code not OK: %d %s",
 			response.StatusCode, response.Status)
 	}
 

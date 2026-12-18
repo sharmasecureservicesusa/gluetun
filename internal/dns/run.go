@@ -2,17 +2,25 @@ package dns
 
 import (
 	"context"
-	"errors"
 
+	"github.com/qdm12/dns/v2/pkg/nameserver"
 	"github.com/qdm12/gluetun/internal/constants"
 )
 
 func (l *Loop) Run(ctx context.Context, done chan<- struct{}) {
 	defer close(done)
 
-	const fallback = false
-	l.useUnencryptedDNS(fallback) // TODO remove? Use default DNS by default for Docker resolution?
-	// TODO this one is kept if DNS_KEEP_NAMESERVER=on and should be replaced
+	var err error
+	settings := l.GetSettings()
+	l.localResolvers, err = nameserver.GetPrivateDNSServers(nameserver.SettingsPrivateDNS{
+		PublicCIDRsAsLocal:      settings.PublicNameserverCIDRsAsLocal,
+		ExcludeOwnIPv4Addresses: true,
+		ExcludeOwnIPv6Addresses: true,
+	})
+	if err != nil {
+		l.logger.Error("getting private DNS servers: " + err.Error())
+		return
+	}
 
 	select {
 	case <-l.start:
@@ -21,76 +29,82 @@ func (l *Loop) Run(ctx context.Context, done chan<- struct{}) {
 	}
 
 	for ctx.Err() == nil {
-		// Upper scope variables for Unbound only
+		// Upper scope variables for the DNS forwarder server only
 		// Their values are to be used if DOT=off
-		waitError := make(chan error)
-		unboundCancel := func() { waitError <- nil }
-		closeStreams := func() {}
+		var runError <-chan error
 
-		for *l.GetSettings().DoT.Enabled {
+		for {
+			settings = l.GetSettings()
 			var err error
-			unboundCancel, waitError, closeStreams, err = l.setupUnbound(ctx)
-			if err == nil {
-				l.backoffTime = defaultBackoffTime
-				l.logger.Info("ready")
-				l.signalOrSetStatus(constants.Running)
-				break
+			if *settings.ServerEnabled { //nolint:nestif
+				runError, err = l.setupServer(ctx, settings)
+				if err == nil {
+					l.logger.Infof("ready and using DNS server with %s upstream resolvers", settings.UpstreamType)
+					err = l.updateFiles(ctx, settings)
+					if err != nil {
+						l.logger.Warn("downloading block lists failed, skipping: " + err.Error())
+					}
+					break
+				}
+			} else {
+				err = l.usePlainServers(settings.UpstreamPlainAddresses)
+				if err == nil {
+					l.logger.Infof("ready and using plain DNS resolvers: %v", settings.UpstreamPlainAddresses)
+					break
+				}
 			}
 
 			l.signalOrSetStatus(constants.Crashed)
-
 			if ctx.Err() != nil {
 				return
-			}
-
-			if !errors.Is(err, errUpdateFiles) {
-				const fallback = true
-				l.useUnencryptedDNS(fallback)
 			}
 			l.logAndWait(ctx, err)
 		}
 
-		if !*l.GetSettings().DoT.Enabled {
-			const fallback = false
-			l.useUnencryptedDNS(fallback)
-		}
+		l.backoffTime = defaultBackoffTime
+		l.signalOrSetStatus(constants.Running)
 
 		l.userTrigger = false
 
-		stayHere := true
-		for stayHere {
-			select {
-			case <-ctx.Done():
-				unboundCancel()
-				<-waitError
-				close(waitError)
-				closeStreams()
-				return
-			case <-l.stop:
-				l.userTrigger = true
-				l.logger.Info("stopping")
-				const fallback = false
-				l.useUnencryptedDNS(fallback)
-				unboundCancel()
-				<-waitError
-				// do not close waitError or the waitError
-				// select case will trigger
-				closeStreams()
-				l.stopped <- struct{}{}
-			case <-l.start:
-				l.userTrigger = true
-				l.logger.Info("starting")
-				stayHere = false
-			case err := <-waitError: // unexpected error
-				closeStreams()
+		l.checkResolvers(ctx, *settings.ResolversCheck)
 
-				unboundCancel()
-				l.statusManager.SetStatus(constants.Crashed)
-				const fallback = true
-				l.useUnencryptedDNS(fallback)
-				l.logAndWait(ctx, err)
-				stayHere = false
-			}
+		exitLoop := l.runWait(ctx, runError)
+		if exitLoop {
+			return
 		}
+	}
+}
+
+func (l *Loop) runWait(ctx context.Context, runError <-chan error) (exitLoop bool) {
+	for {
+		select {
+		case <-ctx.Done():
+			l.stopServerIfAny()
+			// TODO revert OS and Go nameserver when exiting
+			return true
+		case <-l.stop:
+			l.userTrigger = true
+			l.logger.Info("stopping")
+			l.stopServerIfAny()
+			l.stopped <- struct{}{}
+		case <-l.start:
+			l.userTrigger = true
+			l.logger.Info("starting")
+			return false
+		case err := <-runError: // unexpected error
+			l.statusManager.SetStatus(constants.Crashed)
+			l.logAndWait(ctx, err)
+			return false
+		}
+	}
+}
+
+func (l *Loop) stopServerIfAny() {
+	if l.server == nil {
+		return
+	}
+	stopErr := l.server.Stop()
+	if stopErr != nil {
+		l.logger.Error("stopping server: " + stopErr.Error())
 	}
 }

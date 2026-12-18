@@ -1,7 +1,6 @@
 package example
 
 import (
-	"math/rand"
 	"net/http"
 
 	"github.com/qdm12/gluetun/internal/constants/providers"
@@ -12,20 +11,18 @@ import (
 
 type Provider struct {
 	storage    common.Storage
-	randSource rand.Source
-	utils.NoPortForwarder
+	connPicker *utils.ConnectionPicker
 	common.Fetcher
 }
 
 // TODO: remove unneeded arguments once the updater is implemented.
-func New(storage common.Storage, randSource rand.Source,
-	updaterWarner common.Warner, client *http.Client,
-	unzipper common.Unzipper, parallelResolver common.ParallelResolver) *Provider {
+func New(storage common.Storage, updaterWarner common.Warner, client *http.Client,
+	unzipper common.Unzipper, parallelResolver common.ParallelResolver,
+) *Provider {
 	return &Provider{
-		storage:         storage,
-		randSource:      randSource,
-		NoPortForwarder: utils.NewNoPortForwarding(providers.Example),
-		Fetcher:         updater.New(updaterWarner, unzipper, client, parallelResolver),
+		storage:    storage,
+		connPicker: utils.NewConnectionPicker(),
+		Fetcher:    updater.New(updaterWarner, unzipper, client, parallelResolver),
 	}
 }
 

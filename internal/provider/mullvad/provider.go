@@ -1,7 +1,6 @@
 package mullvad
 
 import (
-	"math/rand"
 	"net/http"
 
 	"github.com/qdm12/gluetun/internal/constants/providers"
@@ -12,18 +11,16 @@ import (
 
 type Provider struct {
 	storage    common.Storage
-	randSource rand.Source
-	utils.NoPortForwarder
+	connPicker *utils.ConnectionPicker
 	common.Fetcher
 }
 
-func New(storage common.Storage, randSource rand.Source,
-	client *http.Client) *Provider {
+func New(storage common.Storage, client *http.Client,
+) *Provider {
 	return &Provider{
-		storage:         storage,
-		randSource:      randSource,
-		NoPortForwarder: utils.NewNoPortForwarding(providers.Mullvad),
-		Fetcher:         updater.New(client),
+		storage:    storage,
+		connPicker: utils.NewConnectionPicker(),
+		Fetcher:    updater.New(client),
 	}
 }
 

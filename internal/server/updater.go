@@ -20,7 +20,8 @@ type UpdaterLooper interface {
 func newUpdaterHandler(
 	ctx context.Context,
 	looper UpdaterLooper,
-	warner warner) http.Handler {
+	warner warner,
+) http.Handler {
 	return &updaterHandler{
 		ctx:    ctx,
 		looper: looper,
@@ -44,10 +45,10 @@ func (h *updaterHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case http.MethodPut:
 			h.setStatus(w, r)
 		default:
-			http.Error(w, "method "+r.Method+" not supported", http.StatusBadRequest)
+			errMethodNotSupported(w, r.Method)
 		}
 	default:
-		http.Error(w, "route "+r.RequestURI+" not supported", http.StatusBadRequest)
+		errRouteNotSupported(w, r.RequestURI)
 	}
 }
 
@@ -64,6 +65,7 @@ func (h *updaterHandler) getStatus(w http.ResponseWriter) {
 
 func (h *updaterHandler) setStatus(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
 	var data statusWrapper
 	if err := decoder.Decode(&data); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -74,6 +76,9 @@ func (h *updaterHandler) setStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+
+	// ctx is the server handler context, so a status transition is carried out
+	// entirely, even if the requesting http connection is closed.
 	outcome, err := h.looper.SetStatus(h.ctx, status)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

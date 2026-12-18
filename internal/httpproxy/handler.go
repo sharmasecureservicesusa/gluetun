@@ -8,14 +8,16 @@ import (
 )
 
 func newHandler(ctx context.Context, wg *sync.WaitGroup, logger Logger,
-	stealth, verbose bool, username, password string) http.Handler {
+	stealth, verbose bool, username, password string,
+) http.Handler {
 	const httpTimeout = 24 * time.Hour
 	return &handler{
 		ctx: ctx,
 		wg:  wg,
 		client: &http.Client{
 			Timeout:       httpTimeout,
-			CheckRedirect: returnRedirect},
+			CheckRedirect: returnRedirect,
+		},
 		logger:   logger,
 		verbose:  verbose,
 		stealth:  stealth,
@@ -64,6 +66,9 @@ var hopHeaders = [...]string{ //nolint:gochecknoglobals
 }
 
 // Do not follow redirect, but directly return the redirect response.
-func returnRedirect(req *http.Request, via []*http.Request) error {
+func returnRedirect(*http.Request, []*http.Request) error {
+	// WARNING: do not wrap this error!
+	// The standard library code checking against it does not use
+	// Go 1.13 `errors.Is` but `==`, so we cannot wrap it.
 	return http.ErrUseLastResponse
 }

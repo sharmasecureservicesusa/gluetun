@@ -1,12 +1,13 @@
 package storage
 
 import (
+	"fmt"
 	"sort"
 	"time"
 
 	"github.com/qdm12/gluetun/internal/constants/providers"
+	"github.com/qdm12/gluetun/internal/format"
 	"github.com/qdm12/gluetun/internal/models"
-	"github.com/qdm12/golibs/format"
 )
 
 func (s *Storage) mergeServers(hardcoded, persisted models.AllServers) models.AllServers {
@@ -27,8 +28,28 @@ func (s *Storage) mergeServers(hardcoded, persisted models.AllServers) models.Al
 }
 
 func (s *Storage) mergeProviderServers(provider string,
-	hardcoded, persisted models.Servers) (merged models.Servers) {
-	if persisted.Timestamp > hardcoded.Timestamp {
+	hardcoded, persisted models.Servers,
+) (merged models.Servers) {
+	if persisted.Preferred && persisted.Version != hardcoded.Version {
+		s.logger.Warn(fmt.Sprintf(
+			"persisted preferred %s servers are discarded because they have version %d and hardcoded servers have version %d",
+			provider, persisted.Version, hardcoded.Version))
+	}
+
+	// If persisted data is marked as preferred, use it regardless of timestamp
+	// (as long as versions match)
+	if persisted.Preferred && persisted.Version == hardcoded.Version && len(persisted.Servers) > 0 {
+		s.logger.Info(fmt.Sprintf(
+			"Using %s servers from file (marked as preferred)", provider))
+		return persisted
+	}
+
+	nowTimestamp := time.Now().Unix()
+	if persisted.Timestamp > nowTimestamp {
+		s.logger.Warn(fmt.Sprintf(
+			"persisted %s servers have a timestamp %d in the future, ignoring them",
+			provider, persisted.Timestamp))
+	} else if persisted.Timestamp > hardcoded.Timestamp {
 		diff := time.Unix(persisted.Timestamp, 0).Sub(time.Unix(hardcoded.Timestamp, 0))
 		if diff < 0 {
 			diff = -diff

@@ -3,7 +3,7 @@ package extract
 import (
 	"errors"
 	"fmt"
-	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -11,13 +11,15 @@ import (
 	"github.com/qdm12/gluetun/internal/models"
 )
 
-var (
-	errRemoteLineNotFound = errors.New("remote line not found")
-)
-
 func extractDataFromLines(lines []string) (
-	connection models.Connection, err error) {
+	connection models.Connection, err error,
+) {
 	for i, line := range lines {
+		hashSymbolIndex := strings.Index(line, "#")
+		if hashSymbolIndex >= 0 {
+			line = line[:hashSymbolIndex]
+		}
+
 		ip, port, protocol, err := extractDataFromLine(line)
 		if err != nil {
 			return connection, fmt.Errorf("on line %d: %w", i+1, err)
@@ -25,13 +27,13 @@ func extractDataFromLines(lines []string) (
 
 		connection.UpdateEmptyWith(ip, port, protocol)
 
-		if connection.Protocol != "" && connection.IP != nil {
+		if connection.Protocol != "" && connection.IP.IsValid() {
 			break
 		}
 	}
 
-	if connection.IP == nil {
-		return connection, errRemoteLineNotFound
+	if !connection.IP.IsValid() {
+		return connection, errors.New("remote line not found")
 	}
 
 	if connection.Protocol == "" {
@@ -40,7 +42,7 @@ func extractDataFromLines(lines []string) (
 
 	if connection.Port == 0 {
 		connection.Port = 1194
-		if connection.Protocol == constants.TCP {
+		if strings.HasPrefix(connection.Protocol, "tcp") {
 			connection.Port = 443
 		}
 	}
@@ -49,87 +51,113 @@ func extractDataFromLines(lines []string) (
 }
 
 func extractDataFromLine(line string) (
-	ip net.IP, port uint16, protocol string, err error) {
+	ip netip.Addr, port uint16, protocol string, err error,
+) {
+	line = strings.TrimSpace(line)
+
 	switch {
 	case strings.HasPrefix(line, "proto "):
 		protocol, err = extractProto(line)
 		if err != nil {
-			return nil, 0, "", fmt.Errorf("failed extracting protocol from proto line: %w", err)
+			return ip, 0, "", fmt.Errorf("extracting protocol from proto line: %w", err)
 		}
-		return nil, 0, protocol, nil
+		return ip, 0, protocol, nil
 
 	case strings.HasPrefix(line, "remote "):
 		ip, port, protocol, err = extractRemote(line)
 		if err != nil {
-			return nil, 0, "", fmt.Errorf("failed extracting from remote line: %w", err)
+			return ip, 0, "", fmt.Errorf("extracting from remote line: %w", err)
 		}
 		return ip, port, protocol, nil
+
+	case strings.HasPrefix(line, "port "):
+		port, err = extractPort(line)
+		if err != nil {
+			return ip, 0, "", fmt.Errorf("extracting from port line: %w", err)
+		}
+		return ip, port, "", nil
 	}
 
-	return nil, 0, "", nil
+	return ip, 0, "", nil
 }
-
-var (
-	errProtoLineFieldsCount = errors.New("proto line has not 2 fields as expected")
-	errProtocolNotSupported = errors.New("network protocol not supported")
-)
 
 func extractProto(line string) (protocol string, err error) {
 	fields := strings.Fields(line)
-	if len(fields) != 2 { //nolint:gomnd
-		return "", fmt.Errorf("%w: %s", errProtoLineFieldsCount, line)
+	if len(fields) != 2 { //nolint:mnd
+		return "", fmt.Errorf("proto line has not 2 fields as expected: %s", line)
 	}
 
-	switch fields[1] {
-	case "tcp", "udp":
-	default:
-		return "", fmt.Errorf("%w: %s", errProtocolNotSupported, fields[1])
-	}
-
-	return fields[1], nil
+	return parseProto(fields[1])
 }
 
-var (
-	errRemoteLineFieldsCount = errors.New("remote line has not 2 fields as expected")
-	errHostNotIP             = errors.New("host is not an an IP address")
-	errPortNotValid          = errors.New("port is not valid")
-)
+func parseProto(field string) (protocol string, err error) {
+	switch field {
+	case "tcp", "tcp4", "tcp6", "tcp-client":
+		// tcp4, tcp6 can be assimilated as tcp since the IP version is
+		// determined by the remote IP address version.
+		// tcp-client is a synonym of tcp for OpenVPN 2.5+ acting in client mode.
+		return constants.TCP, nil
+	case "udp", "udp4", "udp6":
+		// udp4, udp6 can be assimilated as udp since the IP version is
+		// determined by the remote IP address version.
+		return constants.UDP, nil
+	default:
+		return "", fmt.Errorf("network protocol not supported: %s", field)
+	}
+}
 
-func extractRemote(line string) (ip net.IP, port uint16,
-	protocol string, err error) {
+func extractRemote(line string) (ip netip.Addr, port uint16,
+	protocol string, err error,
+) {
 	fields := strings.Fields(line)
 	n := len(fields)
 
 	if n < 2 || n > 4 {
-		return nil, 0, "", fmt.Errorf("%w: %s", errRemoteLineFieldsCount, line)
+		return netip.Addr{}, 0, "", fmt.Errorf("remote line has not 2 fields as expected: %s", line)
 	}
 
 	host := fields[1]
-	ip = net.ParseIP(host)
-	if ip == nil {
-		return nil, 0, "", fmt.Errorf("%w: %s", errHostNotIP, host)
+	ip, err = netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, 0, "", fmt.Errorf("host is not an IP address: %s", host)
 		// TODO resolve hostname once there is an option to allow it through
 		// the firewall before the VPN is up.
 	}
 
-	if n > 2 { //nolint:gomnd
+	if n > 2 { //nolint:mnd
 		portInt, err := strconv.Atoi(fields[2])
 		if err != nil {
-			return nil, 0, "", fmt.Errorf("%w: %s", errPortNotValid, line)
+			return netip.Addr{}, 0, "", fmt.Errorf("port is not valid: %s", line)
 		} else if portInt < 1 || portInt > 65535 {
-			return nil, 0, "", fmt.Errorf("%w: %d must be between 1 and 65535", errPortNotValid, portInt)
+			return netip.Addr{}, 0, "", fmt.Errorf("port is not valid: %d must be between 1 and 65535", portInt)
 		}
 		port = uint16(portInt)
 	}
 
-	if n > 3 { //nolint:gomnd
-		switch fields[3] {
-		case "tcp", "udp":
-			protocol = fields[3]
-		default:
-			return nil, 0, "", fmt.Errorf("%w: %s", errProtocolNotSupported, fields[3])
+	if n > 3 { //nolint:mnd
+		protocol, err = parseProto(fields[3])
+		if err != nil {
+			return netip.Addr{}, 0, "", fmt.Errorf("parsing protocol from remote line: %w", err)
 		}
 	}
 
 	return ip, port, protocol, nil
+}
+
+func extractPort(line string) (port uint16, err error) {
+	fields := strings.Fields(line)
+	const expectedFieldsCount = 2
+	if len(fields) != expectedFieldsCount {
+		return 0, fmt.Errorf("post line has not 2 fields as expected: %s", line)
+	}
+
+	portInt, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, fmt.Errorf("port is not valid: %s", line)
+	} else if portInt < 1 || portInt > 65535 {
+		return 0, fmt.Errorf("port is not valid: %d must be between 1 and 65535", portInt)
+	}
+	port = uint16(portInt)
+
+	return port, nil
 }

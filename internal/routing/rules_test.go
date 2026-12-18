@@ -2,32 +2,35 @@ package routing
 
 import (
 	"errors"
-	"net"
+	"net/netip"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/qdm12/gluetun/internal/netlink"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
-func makeIPNet(t *testing.T, n byte) *net.IPNet {
-	t.Helper()
-	return &net.IPNet{
-		IP:   net.IPv4(n, n, n, 0),
-		Mask: net.IPv4Mask(255, 255, 255, 0),
-	}
+func makeNetipPrefix(n byte) netip.Prefix {
+	const bits = 24
+	return netip.PrefixFrom(netip.AddrFrom4([4]byte{n, n, n, 0}), bits)
 }
 
-func makeIPRule(t *testing.T, src, dst *net.IPNet,
-	table, priority int) *netlink.Rule {
-	t.Helper()
-	rule := netlink.NewRule()
-	rule.Src = src
-	rule.Dst = dst
-	rule.Table = table
-	rule.Priority = priority
-	return rule
+func makeIPRule(src, dst netip.Prefix,
+	table uint32, priority uint32,
+) netlink.Rule {
+	family := netlink.FamilyV4
+	if (src.IsValid() && src.Addr().Is6()) || (dst.IsValid() && dst.Addr().Is6()) {
+		family = netlink.FamilyV6
+	}
+	return netlink.Rule{
+		Priority: &priority,
+		Family:   family,
+		Table:    table,
+		Src:      src,
+		Dst:      dst,
+		Action:   netlink.ActionToTable,
+	}
 }
 
 func Test_Routing_addIPRule(t *testing.T) {
@@ -42,83 +45,74 @@ func Test_Routing_addIPRule(t *testing.T) {
 
 	type ruleAddCall struct {
 		expected  bool
-		ruleToAdd *netlink.Rule
+		ruleToAdd netlink.Rule
 		err       error
 	}
 
 	testCases := map[string]struct {
-		src      *net.IPNet
-		dst      *net.IPNet
-		table    int
-		priority int
-		dbgMsg   string
+		src      netip.Prefix
+		dst      netip.Prefix
+		table    uint32
+		priority uint32
 		ruleList ruleListCall
 		ruleAdd  ruleAddCall
 		err      error
 	}{
 		"list error": {
-			dbgMsg: "ip rule add pref 0",
 			ruleList: ruleListCall{
 				err: errDummy,
 			},
-			err: errors.New("cannot list rules: dummy error"),
+			err: errors.New("listing rules: dummy error"),
 		},
 		"rule already exists": {
-			src:      makeIPNet(t, 1),
-			dst:      makeIPNet(t, 2),
+			src:      makeNetipPrefix(1),
+			dst:      makeNetipPrefix(2),
 			table:    99,
 			priority: 99,
-			dbgMsg:   "ip rule add from 1.1.1.0/24 to 2.2.2.0/24 lookup 99 pref 99",
 			ruleList: ruleListCall{
 				rules: []netlink.Rule{
-					*makeIPRule(t, makeIPNet(t, 2), makeIPNet(t, 2), 99, 99),
-					*makeIPRule(t, makeIPNet(t, 1), makeIPNet(t, 2), 99, 99),
+					makeIPRule(makeNetipPrefix(2), makeNetipPrefix(2), 99, 99),
+					makeIPRule(makeNetipPrefix(1), makeNetipPrefix(2), 99, 99),
 				},
 			},
 		},
 		"add rule error": {
-			src:      makeIPNet(t, 1),
-			dst:      makeIPNet(t, 2),
+			src:      makeNetipPrefix(1),
+			dst:      makeNetipPrefix(2),
 			table:    99,
 			priority: 99,
-			dbgMsg:   "ip rule add from 1.1.1.0/24 to 2.2.2.0/24 lookup 99 pref 99",
 			ruleAdd: ruleAddCall{
 				expected:  true,
-				ruleToAdd: makeIPRule(t, makeIPNet(t, 1), makeIPNet(t, 2), 99, 99),
+				ruleToAdd: makeIPRule(makeNetipPrefix(1), makeNetipPrefix(2), 99, 99),
 				err:       errDummy,
 			},
-			err: errors.New("cannot add rule ip rule 99: from 1.1.1.0/24 to 2.2.2.0/24 table 99: dummy error"),
+			err: errors.New("adding ip rule 99: from 1.1.1.0/24 to 2.2.2.0/24 table 99: dummy error"),
 		},
 		"add rule success": {
-			src:      makeIPNet(t, 1),
-			dst:      makeIPNet(t, 2),
+			src:      makeNetipPrefix(1),
+			dst:      makeNetipPrefix(2),
 			table:    99,
 			priority: 99,
-			dbgMsg:   "ip rule add from 1.1.1.0/24 to 2.2.2.0/24 lookup 99 pref 99",
 			ruleList: ruleListCall{
 				rules: []netlink.Rule{
-					*makeIPRule(t, makeIPNet(t, 2), makeIPNet(t, 2), 99, 99),
-					*makeIPRule(t, makeIPNet(t, 1), makeIPNet(t, 2), 101, 101),
+					makeIPRule(makeNetipPrefix(2), makeNetipPrefix(2), 99, 99),
+					makeIPRule(makeNetipPrefix(1), makeNetipPrefix(2), 101, 101),
 				},
 			},
 			ruleAdd: ruleAddCall{
 				expected:  true,
-				ruleToAdd: makeIPRule(t, makeIPNet(t, 1), makeIPNet(t, 2), 99, 99),
+				ruleToAdd: makeIPRule(makeNetipPrefix(1), makeNetipPrefix(2), 99, 99),
 			},
 		},
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctrl := gomock.NewController(t)
 
-			logger := NewMockLogger(ctrl)
-			logger.EXPECT().Debug(testCase.dbgMsg)
-
 			netLinker := NewMockNetLinker(ctrl)
-			netLinker.EXPECT().RuleList(netlink.FAMILY_ALL).
+			netLinker.EXPECT().RuleList(netlink.FamilyAll).
 				Return(testCase.ruleList.rules, testCase.ruleList.err)
 			if testCase.ruleAdd.expected {
 				netLinker.EXPECT().RuleAdd(testCase.ruleAdd.ruleToAdd).
@@ -126,7 +120,6 @@ func Test_Routing_addIPRule(t *testing.T) {
 			}
 
 			r := Routing{
-				logger:    logger,
 				netLinker: netLinker,
 			}
 
@@ -155,88 +148,79 @@ func Test_Routing_deleteIPRule(t *testing.T) {
 
 	type ruleDelCall struct {
 		expected  bool
-		ruleToDel *netlink.Rule
+		ruleToDel netlink.Rule
 		err       error
 	}
 
 	testCases := map[string]struct {
-		src      *net.IPNet
-		dst      *net.IPNet
-		table    int
-		priority int
-		dbgMsg   string
+		src      netip.Prefix
+		dst      netip.Prefix
+		table    uint32
+		priority uint32
 		ruleList ruleListCall
 		ruleDel  ruleDelCall
 		err      error
 	}{
 		"list error": {
-			dbgMsg: "ip rule del pref 0",
 			ruleList: ruleListCall{
 				err: errDummy,
 			},
-			err: errors.New("cannot list rules: dummy error"),
+			err: errors.New("listing rules: dummy error"),
 		},
 		"rule delete error": {
-			src:      makeIPNet(t, 1),
-			dst:      makeIPNet(t, 2),
+			src:      makeNetipPrefix(1),
+			dst:      makeNetipPrefix(2),
 			table:    99,
 			priority: 99,
-			dbgMsg:   "ip rule del from 1.1.1.0/24 to 2.2.2.0/24 lookup 99 pref 99",
 			ruleList: ruleListCall{
 				rules: []netlink.Rule{
-					*makeIPRule(t, makeIPNet(t, 1), makeIPNet(t, 2), 99, 99),
+					makeIPRule(makeNetipPrefix(1), makeNetipPrefix(2), 99, 99),
 				},
 			},
 			ruleDel: ruleDelCall{
 				expected:  true,
-				ruleToDel: makeIPRule(t, makeIPNet(t, 1), makeIPNet(t, 2), 99, 99),
+				ruleToDel: makeIPRule(makeNetipPrefix(1), makeNetipPrefix(2), 99, 99),
 				err:       errDummy,
 			},
-			err: errors.New("cannot delete rule ip rule 99: from 1.1.1.0/24 to 2.2.2.0/24 table 99: dummy error"),
+			err: errors.New("deleting rule ip rule 99: from 1.1.1.0/24 to 2.2.2.0/24 table 99: dummy error"),
 		},
 		"rule deleted": {
-			src:      makeIPNet(t, 1),
-			dst:      makeIPNet(t, 2),
+			src:      makeNetipPrefix(1),
+			dst:      makeNetipPrefix(2),
 			table:    99,
 			priority: 99,
-			dbgMsg:   "ip rule del from 1.1.1.0/24 to 2.2.2.0/24 lookup 99 pref 99",
 			ruleList: ruleListCall{
 				rules: []netlink.Rule{
-					*makeIPRule(t, makeIPNet(t, 2), makeIPNet(t, 2), 99, 99),
-					*makeIPRule(t, makeIPNet(t, 1), makeIPNet(t, 2), 99, 99),
+					makeIPRule(makeNetipPrefix(2), makeNetipPrefix(2), 99, 99),
+					makeIPRule(makeNetipPrefix(1), makeNetipPrefix(2), 99, 99),
 				},
 			},
 			ruleDel: ruleDelCall{
 				expected:  true,
-				ruleToDel: makeIPRule(t, makeIPNet(t, 1), makeIPNet(t, 2), 99, 99),
+				ruleToDel: makeIPRule(makeNetipPrefix(1), makeNetipPrefix(2), 99, 99),
 			},
 		},
 		"rule does not exist": {
-			src:      makeIPNet(t, 1),
-			dst:      makeIPNet(t, 2),
+			src:      makeNetipPrefix(1),
+			dst:      makeNetipPrefix(2),
 			table:    99,
 			priority: 99,
-			dbgMsg:   "ip rule del from 1.1.1.0/24 to 2.2.2.0/24 lookup 99 pref 99",
 			ruleList: ruleListCall{
 				rules: []netlink.Rule{
-					*makeIPRule(t, makeIPNet(t, 2), makeIPNet(t, 2), 99, 99),
-					*makeIPRule(t, makeIPNet(t, 1), makeIPNet(t, 2), 101, 101),
+					makeIPRule(makeNetipPrefix(2), makeNetipPrefix(2), 99, 99),
+					makeIPRule(makeNetipPrefix(1), makeNetipPrefix(2), 101, 101),
 				},
 			},
 		},
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctrl := gomock.NewController(t)
 
-			logger := NewMockLogger(ctrl)
-			logger.EXPECT().Debug(testCase.dbgMsg)
-
 			netLinker := NewMockNetLinker(ctrl)
-			netLinker.EXPECT().RuleList(netlink.FAMILY_ALL).
+			netLinker.EXPECT().RuleList(netlink.FamilyAll).
 				Return(testCase.ruleList.rules, testCase.ruleList.err)
 			if testCase.ruleDel.expected {
 				netLinker.EXPECT().RuleDel(testCase.ruleDel.ruleToDel).
@@ -244,7 +228,6 @@ func Test_Routing_deleteIPRule(t *testing.T) {
 			}
 
 			r := Routing{
-				logger:    logger,
 				netLinker: netLinker,
 			}
 
@@ -261,87 +244,86 @@ func Test_Routing_deleteIPRule(t *testing.T) {
 	}
 }
 
-func Test_ruleDbgMsg(t *testing.T) {
-	t.Parallel()
-
-	testCases := map[string]struct {
-		add      bool
-		src      *net.IPNet
-		dst      *net.IPNet
-		table    int
-		priority int
-		dbgMsg   string
-	}{
-		"default values": {
-			dbgMsg: "ip rule del pref 0",
-		},
-		"add rule": {
-			add:      true,
-			src:      makeIPNet(t, 1),
-			dst:      makeIPNet(t, 2),
-			table:    100,
-			priority: 101,
-			dbgMsg:   "ip rule add from 1.1.1.0/24 to 2.2.2.0/24 lookup 100 pref 101",
-		},
-		"del rule": {
-			src:      makeIPNet(t, 1),
-			dst:      makeIPNet(t, 2),
-			table:    100,
-			priority: 101,
-			dbgMsg:   "ip rule del from 1.1.1.0/24 to 2.2.2.0/24 lookup 100 pref 101",
-		},
-	}
-
-	for name, testCase := range testCases {
-		testCase := testCase
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			dbgMsg := ruleDbgMsg(testCase.add, testCase.src,
-				testCase.dst, testCase.table, testCase.priority)
-
-			assert.Equal(t, testCase.dbgMsg, dbgMsg)
-		})
-	}
-}
+func ptrTo[T any](v T) *T { return &v }
 
 func Test_rulesAreEqual(t *testing.T) {
 	t.Parallel()
 
 	testCases := map[string]struct {
-		a     *netlink.Rule
-		b     *netlink.Rule
+		a     netlink.Rule
+		b     netlink.Rule
 		equal bool
 	}{
-		"both nil": {
+		"both_empty": {
 			equal: true,
 		},
-		"first nil": {
-			b: &netlink.Rule{},
-		},
-		"second nil": {
-			a: &netlink.Rule{},
-		},
-		"both not nil": {
-			a:     &netlink.Rule{},
-			b:     &netlink.Rule{},
-			equal: true,
-		},
-		"both equal": {
-			a: &netlink.Rule{
-				Src: &net.IPNet{
-					IP:   net.IPv4(1, 1, 1, 1),
-					Mask: net.IPv4Mask(255, 255, 255, 0),
-				},
-				Priority: 100,
+		"not_equal_by_src": {
+			a: netlink.Rule{
+				Src:      netip.PrefixFrom(netip.AddrFrom4([4]byte{9, 9, 9, 9}), 24),
+				Dst:      netip.PrefixFrom(netip.AddrFrom4([4]byte{2, 2, 2, 2}), 32),
+				Priority: ptrTo(uint32(100)),
 				Table:    101,
 			},
-			b: &netlink.Rule{
-				Src: &net.IPNet{
-					IP:   net.IPv4(1, 1, 1, 1),
-					Mask: net.IPv4Mask(255, 255, 255, 0),
-				},
-				Priority: 100,
+			b: netlink.Rule{
+				Src:      netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
+				Dst:      netip.PrefixFrom(netip.AddrFrom4([4]byte{2, 2, 2, 2}), 32),
+				Priority: ptrTo(uint32(100)),
+				Table:    101,
+			},
+		},
+		"not_equal_by_dst": {
+			a: netlink.Rule{
+				Src:      netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
+				Dst:      netip.PrefixFrom(netip.AddrFrom4([4]byte{9, 9, 9, 9}), 32),
+				Priority: ptrTo(uint32(100)),
+				Table:    101,
+			},
+			b: netlink.Rule{
+				Src:      netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
+				Dst:      netip.PrefixFrom(netip.AddrFrom4([4]byte{2, 2, 2, 2}), 32),
+				Priority: ptrTo(uint32(100)),
+				Table:    101,
+			},
+		},
+		"not_equal_by_priority": {
+			a: netlink.Rule{
+				Src:      netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
+				Dst:      netip.PrefixFrom(netip.AddrFrom4([4]byte{2, 2, 2, 2}), 32),
+				Priority: ptrTo(uint32(999)),
+				Table:    101,
+			},
+			b: netlink.Rule{
+				Src:      netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
+				Dst:      netip.PrefixFrom(netip.AddrFrom4([4]byte{2, 2, 2, 2}), 32),
+				Priority: ptrTo(uint32(100)),
+				Table:    101,
+			},
+		},
+		"not_equal_by_table": {
+			a: netlink.Rule{
+				Src:      netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
+				Dst:      netip.PrefixFrom(netip.AddrFrom4([4]byte{2, 2, 2, 2}), 32),
+				Priority: ptrTo(uint32(100)),
+				Table:    102,
+			},
+			b: netlink.Rule{
+				Src:      netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
+				Dst:      netip.PrefixFrom(netip.AddrFrom4([4]byte{2, 2, 2, 2}), 32),
+				Priority: ptrTo(uint32(100)),
+				Table:    101,
+			},
+		},
+		"equal": {
+			a: netlink.Rule{
+				Src:      netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
+				Dst:      netip.PrefixFrom(netip.AddrFrom4([4]byte{2, 2, 2, 2}), 32),
+				Priority: ptrTo(uint32(100)),
+				Table:    101,
+			},
+			b: netlink.Rule{
+				Src:      netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
+				Dst:      netip.PrefixFrom(netip.AddrFrom4([4]byte{2, 2, 2, 2}), 32),
+				Priority: ptrTo(uint32(100)),
 				Table:    101,
 			},
 			equal: true,
@@ -349,7 +331,6 @@ func Test_rulesAreEqual(t *testing.T) {
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -360,67 +341,47 @@ func Test_rulesAreEqual(t *testing.T) {
 	}
 }
 
-func Test_ipNetsAreEqual(t *testing.T) {
+func Test_ipPrefixesAreEqual(t *testing.T) {
 	t.Parallel()
 
 	testCases := map[string]struct {
-		a     *net.IPNet
-		b     *net.IPNet
+		a     netip.Prefix
+		b     netip.Prefix
 		equal bool
 	}{
-		"both nil": {
+		"both_not_valid": {
 			equal: true,
 		},
-		"first nil": {
-			b: &net.IPNet{},
+		"first_not_valid": {
+			b: netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
 		},
-		"second nil": {
-			a: &net.IPNet{},
+		"second_not_valid": {
+			a: netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
 		},
-		"both not nil": {
-			a:     &net.IPNet{},
-			b:     &net.IPNet{},
+		"both_equal": {
+			a:     netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
+			b:     netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
 			equal: true,
 		},
-		"both equal": {
-			a: &net.IPNet{
-				IP:   net.IPv4(1, 1, 1, 1),
-				Mask: net.IPv4Mask(255, 255, 255, 0),
-			},
-			b: &net.IPNet{
-				IP:   net.IPv4(1, 1, 1, 1),
-				Mask: net.IPv4Mask(255, 255, 255, 0),
-			},
-			equal: true,
+		"both_not_equal_by_IP": {
+			a: netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
+			b: netip.PrefixFrom(netip.AddrFrom4([4]byte{2, 2, 2, 2}), 24),
 		},
-		"both not equal by IP": {
-			a: &net.IPNet{
-				IP:   net.IPv4(1, 1, 1, 1),
-				Mask: net.IPv4Mask(255, 255, 255, 0),
-			},
-			b: &net.IPNet{
-				IP:   net.IPv4(2, 2, 2, 2),
-				Mask: net.IPv4Mask(255, 255, 255, 0),
-			},
+		"both_not_equal_by_bits": {
+			a: netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
+			b: netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 32),
 		},
-		"both not equal by mask": {
-			a: &net.IPNet{
-				IP:   net.IPv4(1, 1, 1, 1),
-				Mask: net.IPv4Mask(255, 255, 255, 255),
-			},
-			b: &net.IPNet{
-				IP:   net.IPv4(1, 1, 1, 1),
-				Mask: net.IPv4Mask(255, 255, 0, 0),
-			},
+		"both_not_equal_by_IP_and_bits": {
+			a: netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 1, 1, 1}), 24),
+			b: netip.PrefixFrom(netip.AddrFrom4([4]byte{2, 2, 2, 2}), 32),
 		},
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			equal := ipNetsAreEqual(testCase.a, testCase.b)
+			equal := ipPrefixesAreEqual(testCase.a, testCase.b)
 
 			assert.Equal(t, testCase.equal, equal)
 		})

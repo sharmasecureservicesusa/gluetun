@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/qdm12/gluetun/internal/httpserver"
-	"github.com/qdm12/govalid/address"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -31,8 +30,8 @@ func Test_Settings_SetDefaults(t *testing.T) {
 		"non empty settings": {
 			initial: Settings{
 				Enabled:          boolPtr(true),
-				BlockProfileRate: 1,
-				MutexProfileRate: 1,
+				BlockProfileRate: intPtr(1),
+				MutexProfileRate: intPtr(1),
 				HTTPServer: httpserver.Settings{
 					Address:           ":6061",
 					ReadHeaderTimeout: time.Second,
@@ -42,8 +41,8 @@ func Test_Settings_SetDefaults(t *testing.T) {
 			},
 			expected: Settings{
 				Enabled:          boolPtr(true),
-				BlockProfileRate: 1,
-				MutexProfileRate: 1,
+				BlockProfileRate: intPtr(1),
+				MutexProfileRate: intPtr(1),
 				HTTPServer: httpserver.Settings{
 					Address:           ":6061",
 					ReadHeaderTimeout: time.Second,
@@ -55,7 +54,6 @@ func Test_Settings_SetDefaults(t *testing.T) {
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -77,8 +75,8 @@ func Test_Settings_Copy(t *testing.T) {
 		"non empty settings": {
 			initial: Settings{
 				Enabled:          boolPtr(true),
-				BlockProfileRate: 1,
-				MutexProfileRate: 1,
+				BlockProfileRate: intPtr(1),
+				MutexProfileRate: intPtr(1),
 				HTTPServer: httpserver.Settings{
 					Address:         ":6061",
 					ShutdownTimeout: time.Second,
@@ -86,8 +84,8 @@ func Test_Settings_Copy(t *testing.T) {
 			},
 			expected: Settings{
 				Enabled:          boolPtr(true),
-				BlockProfileRate: 1,
-				MutexProfileRate: 1,
+				BlockProfileRate: intPtr(1),
+				MutexProfileRate: intPtr(1),
 				HTTPServer: httpserver.Settings{
 					Address:         ":6061",
 					ShutdownTimeout: time.Second,
@@ -97,72 +95,12 @@ func Test_Settings_Copy(t *testing.T) {
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			copied := testCase.initial.Copy()
 
 			assert.Equal(t, testCase.expected, copied)
-		})
-	}
-}
-
-func Test_Settings_MergeWith(t *testing.T) {
-	t.Parallel()
-
-	testCases := map[string]struct {
-		settings Settings
-		other    Settings
-		expected Settings
-	}{
-		"merge empty with empty": {},
-		"merge empty with filled": {
-			other: Settings{
-				Enabled:          boolPtr(true),
-				BlockProfileRate: 1,
-				MutexProfileRate: 1,
-				HTTPServer: httpserver.Settings{
-					Address: ":8001",
-				},
-			},
-			expected: Settings{
-				Enabled:          boolPtr(true),
-				BlockProfileRate: 1,
-				MutexProfileRate: 1,
-				HTTPServer: httpserver.Settings{
-					Address: ":8001",
-				},
-			},
-		},
-		"merge filled with empty": {
-			settings: Settings{
-				Enabled:          boolPtr(true),
-				BlockProfileRate: 1,
-				MutexProfileRate: 1,
-				HTTPServer: httpserver.Settings{
-					Address: ":8001",
-				},
-			},
-			expected: Settings{
-				Enabled:          boolPtr(true),
-				BlockProfileRate: 1,
-				MutexProfileRate: 1,
-				HTTPServer: httpserver.Settings{
-					Address: ":8001",
-				},
-			},
-		},
-	}
-
-	for name, testCase := range testCases {
-		testCase := testCase
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			testCase.settings.MergeWith(testCase.other)
-
-			assert.Equal(t, testCase.expected, testCase.settings)
 		})
 	}
 }
@@ -179,16 +117,16 @@ func Test_Settings_OverrideWith(t *testing.T) {
 		"override empty with filled": {
 			other: Settings{
 				Enabled:          boolPtr(true),
-				BlockProfileRate: 1,
-				MutexProfileRate: 1,
+				BlockProfileRate: intPtr(1),
+				MutexProfileRate: intPtr(1),
 				HTTPServer: httpserver.Settings{
 					Address: ":8001",
 				},
 			},
 			expected: Settings{
 				Enabled:          boolPtr(true),
-				BlockProfileRate: 1,
-				MutexProfileRate: 1,
+				BlockProfileRate: intPtr(1),
+				MutexProfileRate: intPtr(1),
 				HTTPServer: httpserver.Settings{
 					Address: ":8001",
 				},
@@ -197,16 +135,16 @@ func Test_Settings_OverrideWith(t *testing.T) {
 		"override filled with empty": {
 			settings: Settings{
 				Enabled:          boolPtr(true),
-				BlockProfileRate: 1,
-				MutexProfileRate: 1,
+				BlockProfileRate: intPtr(1),
+				MutexProfileRate: intPtr(1),
 				HTTPServer: httpserver.Settings{
 					Address: ":8001",
 				},
 			},
 			expected: Settings{
 				Enabled:          boolPtr(true),
-				BlockProfileRate: 1,
-				MutexProfileRate: 1,
+				BlockProfileRate: intPtr(1),
+				MutexProfileRate: intPtr(1),
 				HTTPServer: httpserver.Settings{
 					Address: ":8001",
 				},
@@ -215,24 +153,24 @@ func Test_Settings_OverrideWith(t *testing.T) {
 		"override filled with filled": {
 			settings: Settings{
 				Enabled:          boolPtr(false),
-				BlockProfileRate: 1,
-				MutexProfileRate: 1,
+				BlockProfileRate: intPtr(1),
+				MutexProfileRate: intPtr(1),
 				HTTPServer: httpserver.Settings{
 					Address: ":8001",
 				},
 			},
 			other: Settings{
 				Enabled:          boolPtr(true),
-				BlockProfileRate: 2,
-				MutexProfileRate: 3,
+				BlockProfileRate: intPtr(2),
+				MutexProfileRate: intPtr(3),
 				HTTPServer: httpserver.Settings{
 					Address: ":8002",
 				},
 			},
 			expected: Settings{
 				Enabled:          boolPtr(true),
-				BlockProfileRate: 2,
-				MutexProfileRate: 3,
+				BlockProfileRate: intPtr(2),
+				MutexProfileRate: intPtr(3),
 				HTTPServer: httpserver.Settings{
 					Address: ":8002",
 				},
@@ -241,7 +179,6 @@ func Test_Settings_OverrideWith(t *testing.T) {
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -257,32 +194,36 @@ func Test_Settings_Validate(t *testing.T) {
 
 	testCases := map[string]struct {
 		settings   Settings
-		errWrapped error
 		errMessage string
 	}{
 		"negative block profile rate": {
 			settings: Settings{
-				BlockProfileRate: -1,
+				BlockProfileRate: intPtr(-1),
+				MutexProfileRate: intPtr(0),
 			},
-			errWrapped: ErrBlockProfileRateNegative,
-			errMessage: ErrBlockProfileRateNegative.Error(),
+			errMessage: "block profile rate cannot be negative",
 		},
 		"negative mutex profile rate": {
 			settings: Settings{
-				MutexProfileRate: -1,
+				BlockProfileRate: intPtr(0),
+				MutexProfileRate: intPtr(-1),
 			},
-			errWrapped: ErrMutexProfileRateNegative,
-			errMessage: ErrMutexProfileRateNegative.Error(),
+			errMessage: "mutex profile rate cannot be negative",
 		},
 		"http server validation error": {
 			settings: Settings{
-				HTTPServer: httpserver.Settings{},
+				BlockProfileRate: intPtr(0),
+				MutexProfileRate: intPtr(0),
+				HTTPServer: httpserver.Settings{
+					Address: ":x",
+				},
 			},
-			errWrapped: address.ErrValueNotValid,
-			errMessage: "value is not valid: missing port in address",
+			errMessage: "port value is not an integer: x",
 		},
 		"valid settings": {
 			settings: Settings{
+				BlockProfileRate: intPtr(0),
+				MutexProfileRate: intPtr(0),
 				HTTPServer: httpserver.Settings{
 					Address:           ":8000",
 					Handler:           http.NewServeMux(),
@@ -296,15 +237,15 @@ func Test_Settings_Validate(t *testing.T) {
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			err := testCase.settings.Validate()
 
-			assert.ErrorIs(t, err, testCase.errWrapped)
-			if err != nil {
+			if testCase.errMessage != "" {
 				assert.EqualError(t, err, testCase.errMessage)
+			} else {
+				assert.NoError(t, err)
 			}
 		})
 	}
@@ -325,8 +266,8 @@ func Test_Settings_String(t *testing.T) {
 		"all values": {
 			settings: Settings{
 				Enabled:          boolPtr(true),
-				BlockProfileRate: 2,
-				MutexProfileRate: 1,
+				BlockProfileRate: intPtr(2),
+				MutexProfileRate: intPtr(1),
 				HTTPServer: httpserver.Settings{
 					Address:         ":8000",
 					ShutdownTimeout: time.Second,
@@ -344,7 +285,6 @@ func Test_Settings_String(t *testing.T) {
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 

@@ -2,18 +2,17 @@ package resolver
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net"
+	"net/netip"
 )
 
 type Parallel struct {
 	repeatResolver *Repeat
 }
 
-func NewParallelResolver(resolverAddress string) *Parallel {
+func NewParallelResolver(dialer Dialer) *Parallel {
 	return &Parallel{
-		repeatResolver: NewRepeat(resolverAddress),
+		repeatResolver: NewRepeat(dialer),
 	}
 }
 
@@ -31,16 +30,12 @@ type ParallelSettings struct {
 
 type parallelResult struct {
 	host string
-	IPs  []net.IP
+	IPs  []netip.Addr
 }
 
-var (
-	ErrMinFound     = errors.New("not enough hosts found")
-	ErrMaxFailRatio = errors.New("maximum failure ratio reached")
-)
-
 func (pr *Parallel) Resolve(ctx context.Context, settings ParallelSettings) (
-	hostToIPs map[string][]net.IP, warnings []string, err error) {
+	hostToIPs map[string][]netip.Addr, warnings []string, err error,
+) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -53,7 +48,7 @@ func (pr *Parallel) Resolve(ctx context.Context, settings ParallelSettings) (
 		go pr.resolveAsync(ctx, host, settings.Repeat, results, errors)
 	}
 
-	hostToIPs = make(map[string][]net.IP, len(settings.Hosts))
+	hostToIPs = make(map[string][]netip.Addr, len(settings.Hosts))
 	maxFails := int(settings.MaxFailRatio * float64(len(settings.Hosts)))
 
 	for range settings.Hosts {
@@ -89,14 +84,15 @@ func (pr *Parallel) Resolve(ctx context.Context, settings ParallelSettings) (
 	failureRatio := float64(len(warnings)) / float64(len(settings.Hosts))
 	if failureRatio > settings.MaxFailRatio {
 		return hostToIPs, warnings,
-			fmt.Errorf("%w: %.2f failure ratio reached", ErrMaxFailRatio, failureRatio)
+			fmt.Errorf("maximum failure ratio reached: %.2f failure ratio reached", failureRatio)
 	}
 
 	return hostToIPs, warnings, nil
 }
 
 func (pr *Parallel) resolveAsync(ctx context.Context, host string,
-	settings RepeatSettings, results chan<- parallelResult, errors chan<- error) {
+	settings RepeatSettings, results chan<- parallelResult, errors chan<- error,
+) {
 	IPs, err := pr.repeatResolver.Resolve(ctx, host, settings)
 	if err != nil {
 		errors <- err

@@ -9,12 +9,18 @@ import (
 	"github.com/qdm12/gluetun/internal/models"
 	"github.com/qdm12/gluetun/internal/provider/common"
 	"github.com/qdm12/gluetun/internal/updater/openvpn"
+	"github.com/qdm12/gluetun/internal/updater/unzip"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 )
 
 func (u *Updater) FetchServers(ctx context.Context, minServers int) (
-	servers []models.Server, err error) {
+	servers []models.Server, err error,
+) {
+	// Cloudflare only serves the zip files to requests looking like a browser
+	// navigation, and replies with a 403 managed challenge otherwise.
+	ctx = unzip.WithBrowserNavigation(ctx)
+
 	const tcpURL = "https://torguard.net/downloads/OpenVPN-TCP-Linux.zip"
 	tcpContents, err := u.unzipper.FetchAndExtract(ctx, tcpURL)
 	if err != nil {
@@ -75,7 +81,8 @@ func (u *Updater) FetchServers(ctx context.Context, minServers int) (
 }
 
 func addServerFromOvpn(fileName string, content []byte,
-	hts hostToServer, tcp, udp bool, titleCaser cases.Caser) (warnings []string) {
+	hts hostToServer, tcp, udp bool, titleCaser cases.Caser,
+) (warnings []string) {
 	if !strings.HasSuffix(fileName, ".ovpn") {
 		return nil // not an OpenVPN file
 	}

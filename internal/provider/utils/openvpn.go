@@ -8,6 +8,7 @@ import (
 	"github.com/qdm12/gluetun/internal/constants"
 	"github.com/qdm12/gluetun/internal/constants/openvpn"
 	"github.com/qdm12/gluetun/internal/models"
+	"github.com/qdm12/gluetun/internal/openvpn/pkcs8"
 )
 
 type OpenVPNProviderSettings struct {
@@ -15,7 +16,7 @@ type OpenVPNProviderSettings struct {
 	RemoteCertTLS bool
 	Ciphers       []string
 	Auth          string
-	CA            string
+	CAs           []string
 	CRLVerify     string
 	Cert          string
 	Key           string
@@ -42,15 +43,17 @@ type OpenVPNProviderSettings struct {
 	RenegDisabled  bool
 	RenegSec       uint16
 	KeyDirection   string
+	SetEnv         map[string]string
 	ExtraLines     []string
 	UDPLines       []string
 	IPv6Lines      []string
 }
 
-//nolint:gocognit,gocyclo
+//nolint:gocognit,gocyclo,maintidx
 func OpenVPNConfig(provider OpenVPNProviderSettings,
 	connection models.Connection,
-	settings settings.OpenVPN, ipv6Supported bool) []string {
+	settings settings.OpenVPN, ipv6Supported bool,
+) []string {
 	var lines openvpnConfigLines
 	lines.add("client")
 	lines.add("nobind")
@@ -59,9 +62,14 @@ func OpenVPNConfig(provider OpenVPNProviderSettings,
 	lines.add("mute-replay-warnings")     // these are often ignored by some VPN providers
 	lines.add("auth-retry", "nointeract") // retry authenticating without interaction
 	lines.add("suppress-timestamps")      // do not log timestamps, the Gluetun logger takes care of it
+	lines.add("hand-window", "20")        // default is 60 seconds which is too long
 	lines.add("dev", settings.Interface)
 	lines.add("verb", fmt.Sprint(*settings.Verbosity))
-	lines.add("proto", connection.Protocol)
+	protocol := connection.Protocol
+	if protocol == constants.TCP {
+		protocol = "tcp-client"
+	}
+	lines.add("proto", protocol)
 	lines.add("remote", connection.IP.String(), fmt.Sprint(connection.Port))
 
 	if *settings.User != "" {
@@ -112,12 +120,14 @@ func OpenVPNConfig(provider OpenVPNProviderSettings,
 		lines.add("tls-cipher", provider.TLSCipher)
 	}
 
-	if provider.FastIO {
+	// OpenVPN 2.7 ignores --fast-io (the option became broken with the event loop
+	// rework) and warns that it is deprecated, so only set it for older versions.
+	if provider.FastIO && settings.Version != openvpn.Openvpn27 {
 		lines.add("fast-io")
 	}
 
 	ciphers := defaultStringSlice(settings.Ciphers, provider.Ciphers)
-	cipherLines := CipherLines(ciphers, settings.Version)
+	cipherLines := CipherLines(ciphers)
 	lines.addLines(cipherLines)
 
 	auth := defaultString(*settings.Auth, provider.Auth)
@@ -158,7 +168,11 @@ func OpenVPNConfig(provider OpenVPNProviderSettings,
 	if settings.ProcessUser != "root" {
 		lines.add("user", settings.ProcessUser)
 		lines.add("persist-tun")
-		lines.add("persist-key")
+		// OpenVPN 2.7 always persists keys across restarts, and warns that
+		// --persist-key is ignored.
+		if settings.Version != openvpn.Openvpn27 {
+			lines.add("persist-key")
+		}
 	}
 
 	if !ipv6Supported {
@@ -168,8 +182,12 @@ func OpenVPNConfig(provider OpenVPNProviderSettings,
 		lines.addLines(provider.IPv6Lines)
 	}
 
-	if provider.CA != "" {
-		lines.addLines(WrapOpenvpnCA(provider.CA))
+	for envKey, envValue := range provider.SetEnv {
+		lines.add("setenv", envKey, envValue)
+	}
+
+	if len(provider.CAs) > 0 {
+		lines.addLines(WrapOpenvpnCAs(provider.CAs))
 	}
 	if provider.CRLVerify != "" {
 		lines.addLines(WrapOpenvpnCRLVerify(provider.CRLVerify))
@@ -191,8 +209,18 @@ func OpenVPNConfig(provider OpenVPNProviderSettings,
 	}
 
 	if *settings.EncryptedKey != "" {
+		encryptedBase64DERKey := *settings.EncryptedKey
+		// OpenVPN above 2.4 does not support old encryption schemes such as
+		// DES-CBC, so decrypt and reencrypt the key.
+		// This is a workaround for VPN secure.
+		var err error
+		encryptedBase64DERKey, err = pkcs8.UpgradeEncryptedKey(encryptedBase64DERKey, *settings.KeyPassphrase)
+		if err != nil {
+			// TODO return an error instead.
+			panic(fmt.Sprintf("upgrading encrypted key: %s", err))
+		}
 		lines.add("askpass", openvpn.AskPassPath)
-		lines.addLines(WrapOpenvpnEncryptedKey(*settings.EncryptedKey))
+		lines.addLines(WrapOpenvpnEncryptedKey(encryptedBase64DERKey))
 	}
 
 	if *settings.Cert != "" {
@@ -238,7 +266,8 @@ func defaultUint16(value, defaultValue uint16) uint16 {
 }
 
 func defaultStringSlice(value, defaultValue []string) (
-	result []string) {
+	result []string,
+) {
 	if len(value) > 0 {
 		result = make([]string, len(value))
 		copy(result, value)
@@ -250,13 +279,21 @@ func defaultStringSlice(value, defaultValue []string) (
 }
 
 func WrapOpenvpnCA(certificate string) (lines []string) {
-	return []string{
-		"<ca>",
-		"-----BEGIN CERTIFICATE-----",
-		certificate,
-		"-----END CERTIFICATE-----",
-		"</ca>",
+	return WrapOpenvpnCAs([]string{certificate})
+}
+
+func WrapOpenvpnCAs(certificates []string) (lines []string) {
+	lines = append(lines, "<ca>")
+	for _, certificate := range certificates {
+		lines = append(
+			lines,
+			"-----BEGIN CERTIFICATE-----",
+			certificate,
+			"-----END CERTIFICATE-----",
+		)
 	}
+	lines = append(lines, "</ca>")
+	return lines
 }
 
 func WrapOpenvpnCert(clientCertificate string) (lines []string) {

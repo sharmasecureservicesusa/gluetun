@@ -3,6 +3,7 @@ package wireguard
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -37,7 +38,7 @@ func Test_makeDeviceConfig(t *testing.T) {
 			settings: Settings{
 				PrivateKey: "bad key",
 			},
-			err: ErrPrivateKeyInvalid,
+			err: errors.New("cannot parse private key"),
 		},
 		"bad public key": {
 			settings: Settings{
@@ -60,9 +61,10 @@ func Test_makeDeviceConfig(t *testing.T) {
 				PublicKey:    validKey2,
 				PreSharedKey: validKey3,
 				FirewallMark: 9876,
-				Endpoint: &net.UDPAddr{
-					IP:   net.IPv4(99, 99, 99, 99),
-					Port: 51820,
+				Endpoint:     netip.AddrPortFrom(netip.AddrFrom4([4]byte{99, 99, 99, 99}), 51820),
+				AllowedIPs: []netip.Prefix{
+					netip.PrefixFrom(netip.IPv4Unspecified(), 0),
+					netip.PrefixFrom(netip.IPv6Unspecified(), 0),
 				},
 			},
 			config: wgtypes.Config{
@@ -85,7 +87,7 @@ func Test_makeDeviceConfig(t *testing.T) {
 						},
 						ReplaceAllowedIPs: true,
 						Endpoint: &net.UDPAddr{
-							IP:   net.IPv4(99, 99, 99, 99),
+							IP:   net.IP{99, 99, 99, 99},
 							Port: 51820,
 						},
 					},
@@ -95,7 +97,6 @@ func Test_makeDeviceConfig(t *testing.T) {
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 

@@ -3,17 +3,17 @@ package updater
 import (
 	"context"
 	"errors"
-	"net"
+	"net/netip"
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
 	"github.com/qdm12/gluetun/internal/constants/vpn"
 	"github.com/qdm12/gluetun/internal/models"
 	"github.com/qdm12/gluetun/internal/provider/common"
 	"github.com/qdm12/gluetun/internal/updater/resolver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 func Test_Updater_GetServers(t *testing.T) {
@@ -32,7 +32,7 @@ func Test_Updater_GetServers(t *testing.T) {
 		// Resolution
 		expectResolve    bool
 		resolverSettings resolver.ParallelSettings
-		hostToIPs        map[string][]net.IP
+		hostToIPs        map[string][]netip.Addr
 		resolveWarnings  []string
 		resolveErr       error
 
@@ -41,19 +41,19 @@ func Test_Updater_GetServers(t *testing.T) {
 		err     error
 	}{
 		"unzipper error": {
-			warnerBuilder: func(ctrl *gomock.Controller) common.Warner { return nil },
+			warnerBuilder: func(_ *gomock.Controller) common.Warner { return nil },
 			unzipErr:      errors.New("dummy"),
 			err:           errors.New("dummy"),
 		},
 		"not enough unzip contents": {
 			minServers:    1,
-			warnerBuilder: func(ctrl *gomock.Controller) common.Warner { return nil },
+			warnerBuilder: func(_ *gomock.Controller) common.Warner { return nil },
 			unzipContents: map[string][]byte{},
 			err:           errors.New("not enough servers found: 0 and expected at least 1"),
 		},
 		"no openvpn file": {
 			minServers:    1,
-			warnerBuilder: func(ctrl *gomock.Controller) common.Warner { return nil },
+			warnerBuilder: func(_ *gomock.Controller) common.Warner { return nil },
 			unzipContents: map[string][]byte{"somefile.txt": {}},
 			err:           errors.New("not enough servers found: 0 and expected at least 1"),
 		},
@@ -161,9 +161,9 @@ func Test_Updater_GetServers(t *testing.T) {
 					SortIPs:         true,
 				},
 			},
-			hostToIPs: map[string][]net.IP{
-				"hosta": {{1, 1, 1, 1}, {2, 2, 2, 2}},
-				"hostb": {{3, 3, 3, 3}, {4, 4, 4, 4}},
+			hostToIPs: map[string][]netip.Addr{
+				"hosta": {netip.AddrFrom4([4]byte{1, 1, 1, 1}), netip.AddrFrom4([4]byte{2, 2, 2, 2})},
+				"hostb": {netip.AddrFrom4([4]byte{3, 3, 3, 3}), netip.AddrFrom4([4]byte{4, 4, 4, 4})},
 			},
 			resolveWarnings: []string{"resolve warning"},
 			servers: []models.Server{
@@ -173,7 +173,7 @@ func Test_Updater_GetServers(t *testing.T) {
 					City:     "City A",
 					Hostname: "hosta",
 					UDP:      true,
-					IPs:      []net.IP{{1, 1, 1, 1}, {2, 2, 2, 2}},
+					IPs:      []netip.Addr{netip.AddrFrom4([4]byte{1, 1, 1, 1}), netip.AddrFrom4([4]byte{2, 2, 2, 2})},
 				},
 				{
 					VPN:      vpn.OpenVPN,
@@ -181,13 +181,12 @@ func Test_Updater_GetServers(t *testing.T) {
 					City:     "City B",
 					Hostname: "hostb",
 					UDP:      true,
-					IPs:      []net.IP{{3, 3, 3, 3}, {4, 4, 4, 4}},
+					IPs:      []netip.Addr{netip.AddrFrom4([4]byte{3, 3, 3, 3}), netip.AddrFrom4([4]byte{4, 4, 4, 4})},
 				},
 			},
 		},
 	}
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctrl := gomock.NewController(t)
@@ -195,13 +194,14 @@ func Test_Updater_GetServers(t *testing.T) {
 			ctx := context.Background()
 
 			unzipper := common.NewMockUnzipper(ctrl)
-			const zipURL = "https://www.ipvanish.com/software/configs/configs.zip"
-			unzipper.EXPECT().FetchAndExtract(ctx, zipURL).
+			const zipURL = "https://configs.ipvanish.com/openvpn/v2.6.0-0/configs.zip"
+			// Context is wrapped with User-Agent for ipvanish, so use Any() for the ctx arg
+			unzipper.EXPECT().FetchAndExtract(gomock.Any(), zipURL).
 				Return(testCase.unzipContents, testCase.unzipErr)
 
 			parallelResolver := common.NewMockParallelResolver(ctrl)
 			if testCase.expectResolve {
-				parallelResolver.EXPECT().Resolve(ctx, testCase.resolverSettings).
+				parallelResolver.EXPECT().Resolve(gomock.Any(), testCase.resolverSettings).
 					Return(testCase.hostToIPs, testCase.resolveWarnings, testCase.resolveErr)
 			}
 

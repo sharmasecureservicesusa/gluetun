@@ -1,11 +1,12 @@
 package custom
 
 import (
-	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/qdm12/gluetun/internal/configuration/settings"
 	"github.com/qdm12/gluetun/internal/constants"
+	"github.com/qdm12/gluetun/internal/constants/openvpn"
 	"github.com/qdm12/gluetun/internal/constants/providers"
 	"github.com/qdm12/gluetun/internal/models"
 	"github.com/stretchr/testify/assert"
@@ -39,18 +40,20 @@ func Test_modifyConfig(t *testing.T) {
 			settings: settings.OpenVPN{
 				User:        stringPtr("user"),
 				Ciphers:     []string{"cipher"},
-				Auth:        stringPtr("auth"),
+				Auth:        stringPtr("sha512"),
 				MSSFix:      uint16Ptr(1000),
 				ProcessUser: "procuser",
 				Interface:   "tun3",
 				Verbosity:   intPtr(0),
 			}.WithDefaults(providers.Custom),
 			connection: models.Connection{
-				IP:       net.IPv4(1, 2, 3, 4),
+				IP:       netip.AddrFrom4([4]byte{1, 2, 3, 4}),
 				Port:     1194,
 				Protocol: constants.UDP,
 			},
 			ipv6Supported: false,
+			// OpenVPN 2.7 always persists keys and warns --persist-key is ignored,
+			// so it is not added to the configuration (see the openvpn_2.5 case).
 			modified: []string{
 				"up bla",
 				"keep me here",
@@ -62,14 +65,44 @@ func Test_modifyConfig(t *testing.T) {
 				"pull-filter ignore \"auth-token\"",
 				"auth-retry nointeract",
 				"suppress-timestamps",
+				"hand-window 20",
 				"auth-user-pass /etc/openvpn/auth.conf",
 				"verb 0",
 				"data-ciphers-fallback cipher",
 				"data-ciphers cipher",
-				"auth auth",
+				"auth sha512",
 				"mssfix 1000",
 				"pull-filter ignore \"route-ipv6\"",
 				"pull-filter ignore \"ifconfig-ipv6\"",
+				"user procuser",
+				"persist-tun",
+				"",
+			},
+		},
+		"openvpn_2.5": {
+			lines: []string{"keep me here"},
+			settings: settings.OpenVPN{
+				Version:     openvpn.Openvpn25,
+				ProcessUser: "procuser",
+			}.WithDefaults(providers.Custom),
+			connection: models.Connection{
+				IP:       netip.AddrFrom4([4]byte{1, 2, 3, 4}),
+				Port:     1194,
+				Protocol: constants.UDP,
+			},
+			ipv6Supported: true,
+			modified: []string{
+				"keep me here",
+				"proto udp",
+				"remote 1.2.3.4 1194",
+				"dev tun0",
+				"mute-replay-warnings",
+				"auth-nocache",
+				"pull-filter ignore \"auth-token\"",
+				"auth-retry nointeract",
+				"suppress-timestamps",
+				"hand-window 20",
+				"verb 1",
 				"user procuser",
 				"persist-tun",
 				"persist-key",
@@ -79,7 +112,6 @@ func Test_modifyConfig(t *testing.T) {
 	}
 
 	for name, testCase := range testCases {
-		testCase := testCase
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 

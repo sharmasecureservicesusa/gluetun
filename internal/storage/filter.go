@@ -1,9 +1,12 @@
 package storage
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/qdm12/gluetun/internal/configuration/settings"
+	"github.com/qdm12/gluetun/internal/constants"
 	"github.com/qdm12/gluetun/internal/constants/providers"
 	"github.com/qdm12/gluetun/internal/constants/vpn"
 	"github.com/qdm12/gluetun/internal/models"
@@ -13,7 +16,8 @@ import (
 // to the given selection. The filtered servers are deep copied so they
 // are safe for mutation by the caller.
 func (s *Storage) FilterServers(provider string, selection settings.ServerSelection) (
-	servers []models.Server, err error) {
+	servers []models.Server, err error,
+) {
 	if provider == providers.Custom {
 		return nil, nil
 	}
@@ -25,7 +29,7 @@ func (s *Storage) FilterServers(provider string, selection settings.ServerSelect
 	allServers := serversObject.Servers
 
 	if len(allServers) == 0 {
-		return nil, ErrNoServerFound
+		return nil, errors.New("no server found")
 	}
 
 	for _, server := range allServers {
@@ -45,7 +49,8 @@ func (s *Storage) FilterServers(provider string, selection settings.ServerSelect
 }
 
 func filterServer(server models.Server,
-	selection settings.ServerSelection) (filtered bool) {
+	selection settings.ServerSelection,
+) (filtered bool) {
 	// Note each condition is split to make sure
 	// we have full testing coverage.
 	if server.VPN != selection.VPN {
@@ -73,7 +78,32 @@ func filterServer(server models.Server,
 		return true
 	}
 
+	if *selection.PortForwardOnly && !server.PortForward {
+		return true
+	}
+
+	if *selection.SecureCoreOnly && !server.SecureCore {
+		return true
+	}
+
+	if *selection.TorOnly && !server.Tor {
+		return true
+	}
+
 	if filterByPossibilities(server.Country, selection.Countries) {
+		return true
+	}
+
+	if filterAnyByPossibilities(server.Categories, selection.Categories) {
+		return true
+	}
+
+	// A dedicated IP server only accepts the service credentials of the account
+	// the IP address has been sold to, so it is only selected when explicitly
+	// asked for with SERVER_CATEGORIES, or when the server is named.
+	if server.Dedicated &&
+		len(selection.Categories) == 0 &&
+		len(selection.Hostnames) == 0 {
 		return true
 	}
 
@@ -89,7 +119,7 @@ func filterServer(server models.Server,
 		return true
 	}
 
-	if filterByPossibilitiesUint16(server.Number, selection.Numbers) {
+	if filterByPossibilities(server.Number, selection.Numbers) {
 		return true
 	}
 
@@ -106,38 +136,40 @@ func filterServer(server models.Server,
 	return false
 }
 
-func filterByPossibilities(value string, possibilities []string) (filtered bool) {
+func filterByPossibilities[T string | uint16](value T, possibilities []T) (filtered bool) {
 	if len(possibilities) == 0 {
 		return false
 	}
 	for _, possibility := range possibilities {
-		if strings.EqualFold(value, possibility) {
+		if strings.EqualFold(fmt.Sprint(value), fmt.Sprint(possibility)) {
 			return false
 		}
 	}
 	return true
 }
 
-// TODO merge with filterByPossibilities with generics in Go 1.18.
-func filterByPossibilitiesUint16(value uint16, possibilities []uint16) (filtered bool) {
+func filterAnyByPossibilities(values, possibilities []string) (filtered bool) {
 	if len(possibilities) == 0 {
 		return false
 	}
-	for _, possibility := range possibilities {
-		if value == possibility {
-			return false
+
+	for _, value := range values {
+		if !filterByPossibilities(value, possibilities) {
+			return false // found a valid value
 		}
 	}
+
 	return true
 }
 
 func filterByProtocol(selection settings.ServerSelection,
-	serverTCP, serverUDP bool) (filtered bool) {
+	serverTCP, serverUDP bool,
+) (filtered bool) {
 	switch selection.VPN {
 	case vpn.Wireguard:
 		return !serverUDP
 	default: // OpenVPN
-		wantTCP := *selection.OpenVPN.TCP
+		wantTCP := selection.OpenVPN.Protocol == constants.TCP
 		wantUDP := !wantTCP
 		return (wantTCP && !serverTCP) || (wantUDP && !serverUDP)
 	}

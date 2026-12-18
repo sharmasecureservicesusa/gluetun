@@ -2,9 +2,8 @@ package updater
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net"
+	"net/netip"
 	"sort"
 
 	"github.com/qdm12/gluetun/internal/constants/vpn"
@@ -12,12 +11,9 @@ import (
 	"github.com/qdm12/gluetun/internal/provider/common"
 )
 
-var (
-	ErrNoWireguardKey = errors.New("no wireguard public key found")
-)
-
 func (u *Updater) FetchServers(ctx context.Context, minServers int) (
-	servers []models.Server, err error) {
+	servers []models.Server, err error,
+) {
 	data, err := fetchAPI(ctx, u.client)
 	if err != nil {
 		return nil, err
@@ -30,11 +26,11 @@ func (u *Updater) FetchServers(ctx context.Context, minServers int) (
 			x5090Name := group.OvpnX509
 			wgPubKey := group.WgPubKey
 			for _, node := range group.Nodes {
-				ips := make([]net.IP, 0, 2) //nolint:gomnd
-				if node.IP != nil {
+				ips := make([]netip.Addr, 0, 2) //nolint:mnd
+				if node.IP.IsValid() {
 					ips = append(ips, node.IP)
 				}
-				if node.IP2 != nil {
+				if node.IP2.IsValid() {
 					ips = append(ips, node.IP2)
 				}
 				server := models.Server{
@@ -49,10 +45,10 @@ func (u *Updater) FetchServers(ctx context.Context, minServers int) (
 				}
 				servers = append(servers, server)
 
-				if node.IP3 == nil { // Wireguard + Stealth
+				if !node.IP3.IsValid() { // Wireguard + Stealth
 					continue
 				} else if wgPubKey == "" {
-					return nil, fmt.Errorf("%w: for node %s", ErrNoWireguardKey, node.Hostname)
+					return nil, fmt.Errorf("no wireguard public key found: for node %s", node.Hostname)
 				}
 
 				server.VPN = vpn.Wireguard
@@ -60,7 +56,7 @@ func (u *Updater) FetchServers(ctx context.Context, minServers int) (
 				server.TCP = false
 				server.OvpnX509 = ""
 				server.WgPubKey = wgPubKey
-				server.IPs = []net.IP{node.IP3}
+				server.IPs = []netip.Addr{node.IP3}
 				servers = append(servers, server)
 			}
 		}

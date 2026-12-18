@@ -2,24 +2,24 @@ package provider
 
 import (
 	"fmt"
-	"math/rand"
 	"net/http"
 	"time"
 
 	"github.com/qdm12/gluetun/internal/configuration/settings"
 	"github.com/qdm12/gluetun/internal/constants/providers"
 	"github.com/qdm12/gluetun/internal/models"
+	"github.com/qdm12/gluetun/internal/provider/airvpn"
 	"github.com/qdm12/gluetun/internal/provider/common"
 	"github.com/qdm12/gluetun/internal/provider/custom"
 	"github.com/qdm12/gluetun/internal/provider/cyberghost"
 	"github.com/qdm12/gluetun/internal/provider/expressvpn"
 	"github.com/qdm12/gluetun/internal/provider/fastestvpn"
+	"github.com/qdm12/gluetun/internal/provider/giganews"
 	"github.com/qdm12/gluetun/internal/provider/hidemyass"
 	"github.com/qdm12/gluetun/internal/provider/ipvanish"
 	"github.com/qdm12/gluetun/internal/provider/ivpn"
 	"github.com/qdm12/gluetun/internal/provider/mullvad"
 	"github.com/qdm12/gluetun/internal/provider/nordvpn"
-	"github.com/qdm12/gluetun/internal/provider/perfectprivacy"
 	"github.com/qdm12/gluetun/internal/provider/privado"
 	"github.com/qdm12/gluetun/internal/provider/privateinternetaccess"
 	"github.com/qdm12/gluetun/internal/provider/privatevpn"
@@ -31,8 +31,8 @@ import (
 	"github.com/qdm12/gluetun/internal/provider/vpnsecure"
 	"github.com/qdm12/gluetun/internal/provider/vpnunlimited"
 	"github.com/qdm12/gluetun/internal/provider/vyprvpn"
-	"github.com/qdm12/gluetun/internal/provider/wevpn"
 	"github.com/qdm12/gluetun/internal/provider/windscribe"
+	"github.com/qdm12/gluetun/internal/restrictednet"
 )
 
 type Providers struct {
@@ -42,7 +42,6 @@ type Providers struct {
 type Storage interface {
 	FilterServers(provider string, selection settings.ServerSelection) (
 		servers []models.Server, err error)
-	GetServerByName(provider, name string) (server models.Server, ok bool)
 }
 
 type Extractor interface {
@@ -52,35 +51,35 @@ type Extractor interface {
 
 func NewProviders(storage Storage, timeNow func() time.Time,
 	updaterWarner common.Warner, client *http.Client, unzipper common.Unzipper,
-	parallelResolver common.ParallelResolver, ipFetcher common.IPFetcher,
-	extractor custom.Extractor) *Providers {
-	randSource := rand.NewSource(timeNow().UnixNano())
-
-	//nolint:lll
+	parallelResolver common.ParallelResolver,
+	extractor custom.Extractor, credentials settings.Updater,
+	restrictedNet *restrictednet.Client, allowAPIWithoutVPN bool,
+) *Providers {
 	providerNameToProvider := map[string]Provider{
-		providers.Custom:                custom.New(extractor),
-		providers.Cyberghost:            cyberghost.New(storage, randSource, parallelResolver),
-		providers.Expressvpn:            expressvpn.New(storage, randSource, unzipper, updaterWarner, parallelResolver),
-		providers.Fastestvpn:            fastestvpn.New(storage, randSource, unzipper, updaterWarner, parallelResolver),
-		providers.HideMyAss:             hidemyass.New(storage, randSource, client, updaterWarner, parallelResolver),
-		providers.Ipvanish:              ipvanish.New(storage, randSource, unzipper, updaterWarner, parallelResolver),
-		providers.Ivpn:                  ivpn.New(storage, randSource, client, updaterWarner, parallelResolver),
-		providers.Mullvad:               mullvad.New(storage, randSource, client),
-		providers.Nordvpn:               nordvpn.New(storage, randSource, client, updaterWarner),
-		providers.Perfectprivacy:        perfectprivacy.New(storage, randSource, unzipper, updaterWarner),
-		providers.Privado:               privado.New(storage, randSource, ipFetcher, unzipper, updaterWarner, parallelResolver),
-		providers.PrivateInternetAccess: privateinternetaccess.New(storage, randSource, timeNow, client),
-		providers.Privatevpn:            privatevpn.New(storage, randSource, unzipper, updaterWarner, parallelResolver),
-		providers.Protonvpn:             protonvpn.New(storage, randSource, client, updaterWarner, parallelResolver),
-		providers.Purevpn:               purevpn.New(storage, randSource, ipFetcher, unzipper, updaterWarner, parallelResolver),
-		providers.SlickVPN:              slickvpn.New(storage, randSource, client, updaterWarner, parallelResolver),
-		providers.Surfshark:             surfshark.New(storage, randSource, client, unzipper, updaterWarner, parallelResolver),
-		providers.Torguard:              torguard.New(storage, randSource, unzipper, updaterWarner, parallelResolver),
-		providers.VPNSecure:             vpnsecure.New(storage, randSource, client, updaterWarner, parallelResolver),
-		providers.VPNUnlimited:          vpnunlimited.New(storage, randSource, unzipper, updaterWarner, parallelResolver),
-		providers.Vyprvpn:               vyprvpn.New(storage, randSource, unzipper, updaterWarner, parallelResolver),
-		providers.Wevpn:                 wevpn.New(storage, randSource, updaterWarner, parallelResolver),
-		providers.Windscribe:            windscribe.New(storage, randSource, client, updaterWarner),
+		providers.Airvpn:     airvpn.New(storage, client),
+		providers.Custom:     custom.New(extractor),
+		providers.Cyberghost: cyberghost.New(storage, updaterWarner, parallelResolver),
+		providers.Expressvpn: expressvpn.New(storage, unzipper, updaterWarner, parallelResolver),
+		providers.Fastestvpn: fastestvpn.New(storage, client, updaterWarner, parallelResolver),
+		providers.Giganews:   giganews.New(storage, unzipper, updaterWarner, parallelResolver),
+		providers.HideMyAss:  hidemyass.New(storage, client, updaterWarner, parallelResolver),
+		providers.Ipvanish:   ipvanish.New(storage, unzipper, updaterWarner, parallelResolver),
+		providers.Ivpn:       ivpn.New(storage, client, updaterWarner, parallelResolver),
+		providers.Mullvad:    mullvad.New(storage, client),
+		providers.Nordvpn:    nordvpn.New(storage, client, updaterWarner),
+		providers.Privado:    privado.New(storage, client, updaterWarner),
+		providers.PrivateInternetAccess: privateinternetaccess.New(storage, timeNow, client,
+			updaterWarner, restrictedNet, allowAPIWithoutVPN),
+		providers.Privatevpn:   privatevpn.New(storage, client, updaterWarner, parallelResolver),
+		providers.Protonvpn:    protonvpn.New(storage, client, updaterWarner, *credentials.ProtonEmail, *credentials.ProtonPassword, *credentials.ProtonTOTPSecret, *credentials.ProtonTOTPCode), //nolint:lll
+		providers.Purevpn:      purevpn.New(storage, client, updaterWarner, parallelResolver),
+		providers.SlickVPN:     slickvpn.New(storage, client, updaterWarner, parallelResolver),
+		providers.Surfshark:    surfshark.New(storage, client, unzipper, updaterWarner, parallelResolver),
+		providers.Torguard:     torguard.New(storage, unzipper, updaterWarner, parallelResolver),
+		providers.VPNSecure:    vpnsecure.New(storage, client, updaterWarner, parallelResolver),
+		providers.VPNUnlimited: vpnunlimited.New(storage, unzipper, updaterWarner, parallelResolver),
+		providers.Vyprvpn:      vyprvpn.New(storage, unzipper, updaterWarner, parallelResolver),
+		providers.Windscribe:   windscribe.New(storage, client, updaterWarner),
 	}
 
 	targetLength := len(providers.AllWithCustom())

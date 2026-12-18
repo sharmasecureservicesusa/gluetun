@@ -3,10 +3,12 @@ package pprof
 import (
 	"regexp"
 
-	gomock "github.com/golang/mock/gomock"
+	gomock "go.uber.org/mock/gomock"
 )
 
 func boolPtr(b bool) *bool { return &b }
+
+func intPtr(n int) *int { return &n }
 
 var _ gomock.Matcher = (*regexMatcher)(nil)
 

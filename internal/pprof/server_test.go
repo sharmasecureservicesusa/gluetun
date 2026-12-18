@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
 	"github.com/qdm12/gluetun/internal/httpserver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 //go:generate mockgen -destination=logger_mock_test.go -package $GOPACKAGE github.com/qdm12/gluetun/internal/httpserver Logger
@@ -26,6 +26,8 @@ func Test_Server(t *testing.T) {
 
 	const httpServerShutdownTimeout = 10 * time.Second // 10s in case test worker is slow
 	settings := Settings{
+		BlockProfileRate: intPtr(0),
+		MutexProfileRate: intPtr(0),
 		HTTPServer: httpserver.Settings{
 			Address:         address,
 			Logger:          logger,
@@ -112,12 +114,13 @@ func Test_Server_BadSettings(t *testing.T) {
 	t.Parallel()
 
 	settings := Settings{
-		BlockProfileRate: -1,
+		BlockProfileRate: intPtr(-1),
+		MutexProfileRate: intPtr(0),
 	}
 
 	server, err := New(settings)
 	assert.Nil(t, server)
-	assert.ErrorIs(t, err, ErrBlockProfileRateNegative)
+	assert.ErrorContains(t, err, "block profile rate cannot be negative")
 	const expectedErrMessage = "pprof settings failed validation: block profile rate cannot be negative"
 	assert.EqualError(t, err, expectedErrMessage)
 }

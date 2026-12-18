@@ -10,20 +10,23 @@ import (
 )
 
 func newVPNHandler(ctx context.Context, looper VPNLooper,
-	storage Storage, w warner) http.Handler {
+	storage Storage, ipv6Supported bool, w warner,
+) http.Handler {
 	return &vpnHandler{
-		ctx:     ctx,
-		looper:  looper,
-		storage: storage,
-		warner:  w,
+		ctx:           ctx,
+		looper:        looper,
+		storage:       storage,
+		ipv6Supported: ipv6Supported,
+		warner:        w,
 	}
 }
 
 type vpnHandler struct {
-	ctx     context.Context //nolint:containedctx
-	looper  VPNLooper
-	storage Storage
-	warner  warner
+	ctx           context.Context //nolint:containedctx
+	looper        VPNLooper
+	storage       Storage
+	ipv6Supported bool
+	warner        warner
 }
 
 func (h *vpnHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +39,7 @@ func (h *vpnHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case http.MethodPut:
 			h.setStatus(w, r)
 		default:
-			http.Error(w, "method "+r.Method+" not supported", http.StatusBadRequest)
+			errMethodNotSupported(w, r.Method)
 		}
 	case "/settings":
 		switch r.Method {
@@ -45,10 +48,10 @@ func (h *vpnHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case http.MethodPut:
 			h.patchSettings(w, r)
 		default:
-			http.Error(w, "method "+r.Method+" not supported", http.StatusBadRequest)
+			errMethodNotSupported(w, r.Method)
 		}
 	default:
-		http.Error(w, "route "+r.RequestURI+" not supported", http.StatusBadRequest)
+		errRouteNotSupported(w, r.RequestURI)
 	}
 }
 
@@ -65,6 +68,7 @@ func (h *vpnHandler) getStatus(w http.ResponseWriter) {
 
 func (h *vpnHandler) setStatus(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
 	var data statusWrapper
 	if err := decoder.Decode(&data); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -101,6 +105,7 @@ func (h *vpnHandler) getSettings(w http.ResponseWriter) {
 func (h *vpnHandler) patchSettings(w http.ResponseWriter, r *http.Request) {
 	var overrideSettings settings.VPN
 	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
 	err := decoder.Decode(&overrideSettings)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -114,7 +119,7 @@ func (h *vpnHandler) patchSettings(w http.ResponseWriter, r *http.Request) {
 
 	updatedSettings := h.looper.GetSettings() // already copied
 	updatedSettings.OverrideWith(overrideSettings)
-	err = updatedSettings.Validate(h.storage)
+	err = updatedSettings.Validate(h.storage, h.ipv6Supported, h.warner)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

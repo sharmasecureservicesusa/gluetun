@@ -5,225 +5,250 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strings"
 
+	"github.com/qdm12/gluetun/internal/cleanup"
 	"github.com/qdm12/gluetun/internal/netlink"
-	"golang.org/x/sys/unix"
+	gtun "github.com/qdm12/gluetun/internal/tun"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
-	"golang.zx2c4.com/wireguard/ipc"
-	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/wgctrl"
 )
 
-var (
-	ErrDetectKernel      = errors.New("cannot detect Kernel support")
-	ErrCreateTun         = errors.New("cannot create TUN device")
-	ErrAddLink           = errors.New("cannot add Wireguard link")
-	ErrFindLink          = errors.New("cannot find link")
-	ErrFindDevice        = errors.New("cannot find Wireguard device")
-	ErrUAPISocketOpening = errors.New("cannot open UAPI socket")
-	ErrWgctrlOpen        = errors.New("cannot open wgctrl")
-	ErrUAPIListen        = errors.New("cannot listen on UAPI socket")
-	ErrAddAddress        = errors.New("cannot add address to wireguard interface")
-	ErrConfigure         = errors.New("cannot configure wireguard interface")
-	ErrDeviceInfo        = errors.New("cannot get wireguard device information")
-	ErrIfaceUp           = errors.New("cannot set the interface to UP")
-	ErrRouteAdd          = errors.New("cannot add route for interface")
-	ErrDeviceWaited      = errors.New("device waited for")
-)
-
+// Run runs the wireguard interface and waits until the context is done, then it cleans up the
+// interface and returns any error that occurred during setup or waiting. It sends an error to
+// waitError if any error occurs during setup or waiting, otherwise it sends nil when the context
+// is done. It sends a signal to ready when the setup is complete and the interface is ready to use.
 // See https://git.zx2c4.com/wireguard-go/tree/main.go
 func (w *Wireguard) Run(ctx context.Context, waitError chan<- error, ready chan<- struct{}) {
-	doKernel, err := w.netlink.IsWireguardSupported()
+	kernelSupported, err := w.netlink.IsWireguardSupported()
 	if err != nil {
-		waitError <- fmt.Errorf("%w: %s", ErrDetectKernel, err)
+		waitError <- fmt.Errorf("detecting wireguard kernel support: %w", err)
 		return
 	}
-
-	client, err := wgctrl.New()
-	if err != nil {
-		waitError <- fmt.Errorf("%w: %s", ErrWgctrlOpen, err)
-		return
-	}
-
-	var closers closers
-	closers.add("closing controller client", stepOne, client.Close)
-
-	defer closers.cleanup(w.logger)
 
 	setupFunction := setupUserSpace
-	if doKernel {
+	userspace := false
+	switch w.settings.Implementation {
+	case "auto":
+		if !kernelSupported {
+			w.logger.Info("Using userspace implementation since Kernel support does not exist")
+			userspace = true
+			break
+		}
 		w.logger.Info("Using available kernelspace implementation")
 		setupFunction = setupKernelSpace
-	} else {
-		w.logger.Info("Using userspace implementation since Kernel support does not exist")
+	case "userspace":
+		userspace = true
+	case "kernelspace":
+		if !kernelSupported {
+			waitError <- errors.New("kernel does not support Wireguard")
+			return
+		}
+		setupFunction = setupKernelSpace
+	default:
+		panic(fmt.Sprintf("unknown implementation %q", w.settings.Implementation))
 	}
 
-	link, waitAndCleanup, err := setupFunction(ctx,
-		w.settings.InterfaceName, w.netlink, &closers, w.logger)
+	if userspace {
+		err = gtun.Setup()
+		if err != nil {
+			waitError <- fmt.Errorf("setting up userspace tun device: %w", err)
+			return
+		}
+	}
+
+	setup := func(ctx context.Context, cleanups *cleanup.Cleanups) (
+		linkIndex uint32, waitAndCleanup func() error, err error,
+	) {
+		return setupFunction(ctx,
+			w.settings.InterfaceName, w.netlink, w.settings.MTU,
+			*w.settings.GSO, cleanups, w.logger)
+	}
+
+	Run(ctx, waitError, ready, setup, w.settings, w.netlink, w.logger)
+}
+
+func Run(ctx context.Context, waitError chan<- error, ready chan<- struct{},
+	setup func(ctx context.Context, cleanups *cleanup.Cleanups) (
+		linkIndex uint32, waitAndCleanup func() error, err error),
+	settings Settings, netlinker NetLinker, logger Logger,
+) {
+	client, err := wgctrl.New()
+	if err != nil {
+		waitError <- fmt.Errorf("opening wgctrl: %w", err)
+		return
+	}
+
+	var cleanups cleanup.Cleanups
+	cleanups.Add("closing controller client", 1, client.Close)
+
+	defer cleanups.Cleanup(logger)
+
+	linkIndex, waitAndCleanup, err := setup(ctx, &cleanups)
 	if err != nil {
 		waitError <- err
 		return
 	}
 
-	err = w.addAddresses(link, w.settings.Addresses)
+	err = AddAddresses(linkIndex, settings.Addresses, *settings.IPv6, netlinker)
 	if err != nil {
-		waitError <- fmt.Errorf("%w: %s", ErrAddAddress, err)
+		waitError <- fmt.Errorf("adding addresses to interface: %w", err)
 		return
 	}
 
-	w.logger.Info("Connecting to " + w.settings.Endpoint.String())
-	err = configureDevice(client, w.settings)
+	logger.Info("Connecting to " + settings.Endpoint.String())
+	err = ConfigureDevice(client, settings)
 	if err != nil {
-		waitError <- fmt.Errorf("%w: %s", ErrConfigure, err)
+		waitError <- fmt.Errorf("configuring interface: %w", err)
 		return
 	}
 
-	if err := w.netlink.LinkSetUp(link); err != nil {
-		waitError <- fmt.Errorf("%w: %s", ErrIfaceUp, err)
+	err = netlinker.LinkSetUp(linkIndex)
+	if err != nil {
+		waitError <- fmt.Errorf("setting the interface UP: %w", err)
 		return
 	}
-	closers.add("shutting down link", stepFour, func() error {
-		return w.netlink.LinkSetDown(link)
+	cleanups.Add("shutting down link", 4, func() error {
+		return netlinker.LinkSetDown(linkIndex)
 	})
 
-	err = w.addRoute(link, allIPv4(), w.settings.FirewallMark)
+	err = AddRoutes(linkIndex, settings.AllowedIPs, settings.FirewallMark,
+		netlinker, logger)
 	if err != nil {
-		waitError <- fmt.Errorf("%w: %s", ErrRouteAdd, err)
+		waitError <- fmt.Errorf("adding routes for interface: %w", err)
 		return
 	}
 
-	if *w.settings.IPv6 {
+	// The IP rules must be removed last, after the link is deleted
+	// together with its addresses. Otherwise, once a rule is removed,
+	// packets of connections established through the tunnel would be
+	// routed out of the default route interface, with the tunnel
+	// address as source, and leak outside the VPN, since the firewall
+	// accepts established connections.
+	const ruleCleanupOrder = 8
+
+	if *settings.IPv6 {
 		// requires net.ipv6.conf.all.disable_ipv6=0
-		err = w.setupIPv6(link, &closers)
+		ruleCleanup6, err := AddRule(settings.RulePriority,
+			settings.FirewallMark, netlink.FamilyV6,
+			netlinker, logger)
 		if err != nil {
-			waitError <- fmt.Errorf("setting up IPv6: %w", err)
+			waitError <- fmt.Errorf("adding IPv6 rule: %w", err)
 			return
 		}
+		cleanups.Add("removing IPv6 rule", ruleCleanupOrder, ruleCleanup6)
 	}
 
-	ruleCleanup, err := w.addRule(w.settings.RulePriority,
-		w.settings.FirewallMark, unix.AF_INET)
+	ruleCleanup, err := AddRule(settings.RulePriority,
+		settings.FirewallMark, netlink.FamilyV4,
+		netlinker, logger)
 	if err != nil {
 		waitError <- fmt.Errorf("adding IPv4 rule: %w", err)
 		return
 	}
 
-	closers.add("removing IPv4 rule", stepOne, ruleCleanup)
-	w.logger.Info("Wireguard is up")
+	cleanups.Add("removing IPv4 rule", ruleCleanupOrder, ruleCleanup)
 	ready <- struct{}{}
 
 	waitError <- waitAndCleanup()
 }
 
-func (w *Wireguard) setupIPv6(link netlink.Link, closers *closers) (err error) {
-	// requires net.ipv6.conf.all.disable_ipv6=0
-	err = w.addRoute(link, allIPv6(), w.settings.FirewallMark)
-	if err != nil {
-		if strings.Contains(err.Error(), "permission denied") {
-			w.logger.Errorf("cannot add route for IPv6 due to a permission denial. "+
-				"Ignoring and continuing execution; "+
-				"Please report to https://github.com/qdm12/gluetun/issues/998 if you find a fix. "+
-				"Full error string: %s", err)
-			return nil
-		}
-		return fmt.Errorf("%w: %s", ErrRouteAdd, err)
-	}
-
-	ruleCleanup6, ruleErr := w.addRule(
-		w.settings.RulePriority, w.settings.FirewallMark,
-		unix.AF_INET6)
-	if ruleErr != nil {
-		return fmt.Errorf("adding IPv6 rule: %w", err)
-	}
-
-	closers.add("removing IPv6 rule", stepOne, ruleCleanup6)
-	return nil
-}
-
-type waitAndCleanupFunc func() error
-
 func setupKernelSpace(ctx context.Context,
-	interfaceName string, netLinker NetLinker,
-	closers *closers, logger Logger) (
-	link netlink.Link, waitAndCleanup waitAndCleanupFunc, err error) {
-	linkAttrs := netlink.LinkAttrs{
-		Name: interfaceName,
-		MTU:  device.DefaultMTU, // TODO
-	}
-	link = &netlink.Wireguard{
-		LinkAttrs: linkAttrs,
-	}
-	err = netLinker.LinkAdd(link)
+	interfaceName string, netLinker NetLinker, mtu uint32,
+	_ bool, cleanups *cleanup.Cleanups, logger Logger) (
+	linkIndex uint32, waitAndCleanup func() error, err error,
+) {
+	links, err := netLinker.LinkList()
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %s", ErrAddLink, err)
+		return 0, nil, fmt.Errorf("listing links: %w", err)
 	}
-	closers.add("deleting link", stepFive, func() error {
-		return netLinker.LinkDel(link)
+
+	// Cleanup any previous Wireguard interface with the same name
+	// See https://github.com/qdm12/gluetun/issues/1669
+	for _, link := range links {
+		if link.VirtualType == "wireguard" && link.Name == interfaceName {
+			err = netLinker.LinkDel(link.Index)
+			if err != nil {
+				return 0, nil, fmt.Errorf("deleting previous Wireguard link %s: %w",
+					interfaceName, err)
+			}
+		}
+	}
+
+	link := netlink.Link{
+		VirtualType: "wireguard",
+		Name:        interfaceName,
+		MTU:         mtu,
+	}
+	linkIndex, err = netLinker.LinkAdd(link)
+	if err != nil {
+		return 0, nil, fmt.Errorf("adding link: %w", err)
+	}
+	cleanups.Add("deleting link", 5, func() error {
+		return netLinker.LinkDel(linkIndex)
 	})
 
 	waitAndCleanup = func() error {
 		<-ctx.Done()
-		closers.cleanup(logger)
+		cleanups.Cleanup(logger)
 		return ctx.Err()
 	}
 
-	return link, waitAndCleanup, nil
+	return linkIndex, waitAndCleanup, nil
 }
 
 func setupUserSpace(ctx context.Context,
-	interfaceName string, netLinker NetLinker,
-	closers *closers, logger Logger) (
-	link netlink.Link, waitAndCleanup waitAndCleanupFunc, err error) {
-	tun, err := tun.CreateTUN(interfaceName, device.DefaultMTU)
+	interfaceName string, netLinker NetLinker, mtu uint32,
+	gso bool, cleanups *cleanup.Cleanups, logger Logger) (
+	linkIndex uint32, waitAndCleanup func() error, err error,
+) {
+	tun, err := createTUN(interfaceName, int(mtu), gso)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %s", ErrCreateTun, err)
+		return 0, nil, fmt.Errorf("creating TUN device: %w", err)
 	}
 
-	closers.add("closing TUN device", stepSeven, tun.Close)
+	cleanups.Add("closing TUN device", 7, tun.Close)
 
 	tunName, err := tun.Name()
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: cannot get TUN name: %s", ErrCreateTun, err)
+		return 0, nil, fmt.Errorf("getting created TUN device name: %w", err)
 	} else if tunName != interfaceName {
-		return nil, nil, fmt.Errorf("%w: names don't match: expected %q and got %q",
-			ErrCreateTun, interfaceName, tunName)
+		return 0, nil, fmt.Errorf("TUN device name is mismatching: expected %q and got %q", interfaceName, tunName)
 	}
 
-	link, err = netLinker.LinkByName(interfaceName)
+	link, err := netLinker.LinkByName(interfaceName)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %s: %s", ErrFindLink, interfaceName, err)
+		return 0, nil, fmt.Errorf("finding link %s: %w", interfaceName, err)
 	}
-	closers.add("deleting link", stepFive, func() error {
-		return netLinker.LinkDel(link)
+	cleanups.Add("deleting link", 5, func() error {
+		return netLinker.LinkDel(link.Index)
 	})
 
 	bind := conn.NewDefaultBind()
 
-	closers.add("closing bind", stepSeven, bind.Close)
+	cleanups.Add("closing bind", 7, bind.Close)
 
-	deviceLogger := makeDeviceLogger(logger)
+	deviceLogger := makeDeviceLogger(logger, gso)
 	device := device.NewDevice(tun, bind, deviceLogger)
 
-	closers.add("closing Wireguard device", stepSix, func() error {
+	cleanups.Add("closing Wireguard device", 6, func() error {
 		device.Close()
 		return nil
 	})
 
-	uapiFile, err := ipc.UAPIOpen(interfaceName)
+	uapiFile, err := UAPIOpen(interfaceName)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %s", ErrUAPISocketOpening, err)
+		return 0, nil, fmt.Errorf("opening UAPI socket: %w", err)
 	}
 
-	closers.add("closing UAPI file", stepThree, uapiFile.Close)
+	cleanups.Add("closing UAPI file", 3, uapiFile.Close)
 
-	uapiListener, err := ipc.UAPIListen(interfaceName, uapiFile)
+	uapiListener, err := UAPIListen(interfaceName, uapiFile)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %s", ErrUAPIListen, err)
+		return 0, nil, fmt.Errorf("listening on UAPI socket: %w", err)
 	}
 
-	closers.add("closing UAPI listener", stepTwo, uapiListener.Close)
+	cleanups.Add("closing UAPI listener", 2, uapiListener.Close)
 
 	// acceptAndHandle exits when uapiListener is closed
 	uapiAcceptErrorCh := make(chan error)
@@ -235,21 +260,22 @@ func setupUserSpace(ctx context.Context,
 		case err = <-uapiAcceptErrorCh:
 			close(uapiAcceptErrorCh)
 		case <-device.Wait():
-			err = ErrDeviceWaited
+			err = errors.New("device waited for")
 		}
 
-		closers.cleanup(logger)
+		cleanups.Cleanup(logger)
 
 		<-uapiAcceptErrorCh // wait for acceptAndHandle to exit
 
 		return err
 	}
 
-	return link, waitAndCleanup, nil
+	return link.Index, waitAndCleanup, nil
 }
 
 func acceptAndHandle(uapi net.Listener, device *device.Device,
-	uapiAcceptErrorCh chan<- error) {
+	uapiAcceptErrorCh chan<- error,
+) {
 	for { // stopped by uapiFile.Close()
 		conn, err := uapi.Accept()
 		if err != nil {

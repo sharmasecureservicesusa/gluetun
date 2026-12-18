@@ -3,15 +3,9 @@ package openvpn
 import (
 	"errors"
 	"fmt"
-	"net"
+	"net/netip"
 	"sort"
 	"strings"
-)
-
-var (
-	ErrUnknownProto = errors.New("unknown protocol")
-	ErrNoRemoteHost = errors.New("remote host not found")
-	ErrNoRemoteIP   = errors.New("remote IP not found")
 )
 
 func ExtractProto(b []byte) (tcp, udp bool, err error) {
@@ -25,12 +19,12 @@ func ExtractProto(b []byte) (tcp, udp bool, err error) {
 		s = strings.TrimSpace(s)
 		s = strings.ToLower(s)
 		switch s {
-		case "tcp":
+		case "tcp", "tcp4", "tcp6", "tcp-client":
 			return true, false, nil
-		case "udp":
+		case "udp", "udp4", "udp6":
 			return false, true, nil
 		default:
-			return false, false, fmt.Errorf("%w: %s", ErrUnknownProto, s)
+			return false, false, fmt.Errorf("unknown protocol: %s", s)
 		}
 	}
 
@@ -45,7 +39,7 @@ func ExtractHost(b []byte) (host, warning string, err error) {
 	)
 	hosts := extractRemoteHosts(b, rejectIP, rejectDomain)
 	if len(hosts) == 0 {
-		return "", "", ErrNoRemoteHost
+		return "", "", errors.New("remote host not found")
 	} else if len(hosts) > 1 {
 		warning = fmt.Sprintf(
 			"only using the first host %q and discarding %d other hosts",
@@ -54,20 +48,23 @@ func ExtractHost(b []byte) (host, warning string, err error) {
 	return hosts[0], warning, nil
 }
 
-func ExtractIPs(b []byte) (ips []net.IP, err error) {
+func ExtractIPs(b []byte) (ips []netip.Addr, err error) {
 	const rejectIP, rejectDomain = false, true
 	ipStrings := extractRemoteHosts(b, rejectIP, rejectDomain)
 	if len(ipStrings) == 0 {
-		return nil, ErrNoRemoteIP
+		return nil, errors.New("remote IP not found")
 	}
 
 	sort.Slice(ipStrings, func(i, j int) bool {
 		return ipStrings[i] < ipStrings[j]
 	})
 
-	ips = make([]net.IP, len(ipStrings))
+	ips = make([]netip.Addr, len(ipStrings))
 	for i := range ipStrings {
-		ips[i] = net.ParseIP(ipStrings[i])
+		ips[i], err = netip.ParseAddr(ipStrings[i])
+		if err != nil {
+			return nil, fmt.Errorf("parsing IP address: %w", err)
+		}
 	}
 
 	return ips, nil
@@ -85,9 +82,9 @@ func extractRemoteHosts(content []byte, rejectIP, rejectDomain bool) (hosts []st
 			continue
 		}
 		host := fields[1]
-		parsedIP := net.ParseIP(host)
-		if (rejectIP && parsedIP != nil) ||
-			(rejectDomain && parsedIP == nil) {
+		_, err := netip.ParseAddr(host)
+		if (rejectIP && err == nil) ||
+			(rejectDomain && err != nil) {
 			continue
 		}
 		hosts = append(hosts, host)

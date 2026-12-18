@@ -2,26 +2,58 @@ package wireguard
 
 import (
 	"fmt"
-	"net"
+	"net/netip"
+	"strings"
 
 	"github.com/qdm12/gluetun/internal/netlink"
 )
 
-// TODO add IPv6 route if IPv6 is supported
+func AddRoutes(linkIndex uint32, destinations []netip.Prefix,
+	firewallMark uint32, netlinker NetLinker, logger Erroer,
+) (err error) {
+	for _, dst := range destinations {
+		err = addRoute(linkIndex, dst, firewallMark, netlinker)
+		if err == nil {
+			continue
+		}
 
-func (w *Wireguard) addRoute(link netlink.Link, dst *net.IPNet,
-	firewallMark int) (err error) {
-	route := &netlink.Route{
-		LinkIndex: link.Attrs().Index,
+		if dst.Addr().Is6() && strings.Contains(err.Error(), "permission denied") {
+			logger.Errorf("cannot add route for IPv6 due to a permission denial. "+
+				"Ignoring and continuing execution; "+
+				"Please report to https://github.com/qdm12/gluetun/issues/998 if you find a fix. "+
+				"Full error string: %s", err)
+			continue
+		}
+		return fmt.Errorf("routing destination %s: %w", dst, err)
+	}
+	return nil
+}
+
+func addRoute(linkIndex uint32, dst netip.Prefix,
+	firewallMark uint32, netlinker NetLinker,
+) (err error) {
+	family := netlink.FamilyV4
+	if dst.Addr().Is6() {
+		family = netlink.FamilyV6
+	}
+	route := netlink.Route{
+		LinkIndex: linkIndex,
 		Dst:       dst,
+		Family:    family,
 		Table:     firewallMark,
+		Type:      netlink.RouteTypeUnicast,
+		Scope:     netlink.ScopeUniverse,
+		Proto:     netlink.ProtoStatic,
 	}
 
-	err = w.netlink.RouteAdd(route)
+	// Note a replace is used instead of an add: a route of the same destination
+	// can be left behind by a previous run, or replaced by an unreachable route
+	// of the IPv6 verification, and an add would fail with a file exists error.
+	err = netlinker.RouteReplace(route)
 	if err != nil {
 		return fmt.Errorf(
-			"cannot add route for link %s, destination %s and table %d: %w",
-			link.Attrs().Name, dst, firewallMark, err)
+			"replacing route for link with index %d, destination %s and table %d: %w",
+			linkIndex, dst, firewallMark, err)
 	}
 
 	return err

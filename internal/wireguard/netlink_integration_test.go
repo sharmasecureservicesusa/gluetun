@@ -1,121 +1,123 @@
-//go:build netlink
-// +build netlink
+//go:build linux
 
 package wireguard
 
 import (
-	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/qdm12/gluetun/internal/netlink"
+	"github.com/qdm12/gluetun/internal/testcapabilities"
+	"github.com/qdm12/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/sys/unix"
 )
 
-func Test_netlink_Wireguard_addAddresses(t *testing.T) {
+type noopDebugLogger struct{}
+
+func (n noopDebugLogger) Debug(_ string)            {}
+func (n noopDebugLogger) Debugf(_ string, _ ...any) {}
+func (n noopDebugLogger) Info(_ string)             {}
+func (n noopDebugLogger) Warn(_ string)             {}
+func (n noopDebugLogger) Error(_ string)            {}
+func (n noopDebugLogger) Errorf(_ string, _ ...any) {}
+func (n noopDebugLogger) Patch(_ ...log.Option)     {}
+
+func Test_AddAddresses_Integration(t *testing.T) {
 	t.Parallel()
 
-	netlinker := netlink.New()
+	testcapabilities.SkipWithoutNetAdmin(t)
 
-	linkAttrs := netlink.NewLinkAttrs()
-	linkAttrs.Name = "test_8081"
-	link := &netlink.Bridge{
-		LinkAttrs: linkAttrs,
+	netlinker := netlink.New(&noopDebugLogger{})
+
+	link := netlink.Link{
+		DeviceType:  netlink.DeviceTypeNone,
+		VirtualType: "bridge",
+		Name:        makeLinkName(),
 	}
 
-	// Remove any previously created test interface from a crashed/panic
-	// test or test suite run.
-	err := netlinker.LinkDel(link)
-	if err != nil && err.Error() != "invalid argument" {
-		require.NoError(t, err)
-	}
-
-	err = netlinker.LinkAdd(link)
+	linkIndex, err := netlinker.LinkAdd(link)
 	require.NoError(t, err)
+	link.Index = linkIndex
 
 	defer func() {
-		err = netlinker.LinkDel(link)
+		err = netlinker.LinkDel(linkIndex)
 		assert.NoError(t, err)
 	}()
 
-	addresses := []*net.IPNet{
-		{IP: net.IP{1, 2, 3, 4}, Mask: net.IPv4Mask(255, 255, 255, 255)},
-		{IP: net.IP{5, 6, 7, 8}, Mask: net.IPv4Mask(255, 255, 255, 255)},
+	addresses := []netip.Prefix{
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{1, 2, 3, 4}), 32),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{5, 6, 7, 8}), 32),
 	}
 
 	wg := &Wireguard{
 		netlink: netlinker,
+		settings: Settings{
+			IPv6: new(bool),
+		},
 	}
 
-	// Success
-	err = wg.addAddresses(link, addresses)
-	require.NoError(t, err)
+	const addIterations = 2 // initial + replace
+	for range addIterations {
+		err = AddAddresses(link.Index, addresses, *wg.settings.IPv6, wg.netlink)
+		require.NoError(t, err)
 
-	netlinkAddresses, err := netlinker.AddrList(link, netlink.FAMILY_ALL)
-	require.NoError(t, err)
-	require.Equal(t, len(addresses), len(netlinkAddresses))
-	for i, netlinkAddress := range netlinkAddresses {
-		ipNet := netlinkAddress.IPNet
-		assert.Equal(t, addresses[i], ipNet)
+		ipPrefixes, err := netlinker.AddrList(link.Index, netlink.FamilyAll)
+		require.NoError(t, err)
+		require.Equal(t, len(addresses), len(ipPrefixes))
+		for i, ipPrefix := range ipPrefixes {
+			assert.Equal(t, addresses[i], ipPrefix)
+		}
 	}
-
-	// Existing address cannot be added
-	err = wg.addAddresses(link, addresses)
-	require.Error(t, err)
-	assert.EqualError(t, err, "file exists: when adding address 1.2.3.4/32 to link test_8081")
 }
 
-func Test_netlink_Wireguard_addRule(t *testing.T) {
+func Test_AddRule_Integration(t *testing.T) {
 	t.Parallel()
 
-	netlinker := netlink.New()
-	wg := &Wireguard{
-		netlink: netlinker,
-	}
+	testcapabilities.SkipWithoutNetAdmin(t)
 
-	rulePriority := 10000
-	const firewallMark = 999
-	const family = unix.AF_INET // ipv4
+	logger := &noopDebugLogger{}
+	netlinker := netlink.New(logger)
 
-	cleanup, err := wg.addRule(rulePriority,
-		firewallMark, family)
+	// Unique combination for this test
+	const rulePriority uint32 = 10000
+	const firewallMark uint32 = 12345
+	const family = netlink.FamilyV4
+
+	cleanup, err := AddRule(rulePriority,
+		firewallMark, family, netlinker, logger)
 	require.NoError(t, err)
-	defer func() {
+	t.Cleanup(func() {
 		err := cleanup()
 		assert.NoError(t, err)
-	}()
+	})
 
-	rules, err := netlinker.RuleList(netlink.FAMILY_V4)
+	rules, err := netlinker.RuleList(netlink.FamilyV4)
 	require.NoError(t, err)
+	expectedRule := netlink.Rule{
+		Priority: ptrTo(rulePriority),
+		Family:   netlink.FamilyV4,
+		Table:    firewallMark,
+		Mark:     ptrTo(firewallMark),
+		Flags:    netlink.FlagInvert,
+		Action:   netlink.ActionToTable,
+	}
 	var rule netlink.Rule
 	var ruleFound bool
 	for _, rule = range rules {
-		if rule.Mark == firewallMark {
+		if rulesAreEqual(rule, expectedRule) {
 			ruleFound = true
 			break
 		}
 	}
 	require.True(t, ruleFound)
-	expectedRule := netlink.Rule{
-		Invert:            true,
-		Priority:          rulePriority,
-		Mark:              firewallMark,
-		Table:             firewallMark,
-		Mask:              4294967295,
-		Goto:              -1,
-		Flow:              -1,
-		SuppressIfgroup:   -1,
-		SuppressPrefixlen: -1,
-	}
-	assert.Equal(t, expectedRule, rule)
 
 	// Existing rule cannot be added
-	nilCleanup, err := wg.addRule(rulePriority,
-		firewallMark, family)
+	nilCleanup, err := AddRule(rulePriority,
+		firewallMark, family, netlinker, logger)
 	if nilCleanup != nil {
 		_ = nilCleanup() // in case it succeeds
 	}
 	require.Error(t, err)
-	assert.Equal(t, "cannot add rule ip rule 10000: from all to all table 999: file exists", err.Error())
+	assert.EqualError(t, err, "adding ip rule 10000: from all to all table 12345: netlink receive: file exists")
 }

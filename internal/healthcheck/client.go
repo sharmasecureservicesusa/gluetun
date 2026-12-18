@@ -2,14 +2,10 @@ package healthcheck
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
-)
-
-var (
-	ErrHTTPStatusNotOK = errors.New("HTTP response status is not OK")
+	"time"
 )
 
 type Client struct {
@@ -23,6 +19,9 @@ func NewClient(httpClient *http.Client) *Client {
 }
 
 func (c *Client) Check(ctx context.Context, url string) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -39,6 +38,6 @@ func (c *Client) Check(ctx context.Context, url string) error {
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: %d %s: %s", ErrHTTPStatusNotOK,
+	return fmt.Errorf("HTTP response status is not OK: %d %s: %s",
 		response.StatusCode, response.Status, string(b))
 }
