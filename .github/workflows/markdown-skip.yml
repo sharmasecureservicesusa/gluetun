@@ -1,16 +1,5 @@
 name: Markdown
-on:
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - "**.md"
-      - .github/workflows/markdown.yml
-  pull_request:
-    paths-ignore:
-      - "**.md"
-      - .github/workflows/markdown.yml
-
+on: workflow_dispatch
 jobs:
   markdown:
     runs-on: ubuntu-latest
