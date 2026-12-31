@@ -1,31 +1,5 @@
 name: No trigger file paths
-on:
-  push:
-    branches:
-      - master
-      - "v[0-9]+.[0-9]+"
-    paths-ignore:
-      - .github/workflows/ci.yml
-      - cmd/**
-      - internal/**
-      - pkg/**
-      - .dockerignore
-      - .golangci.yml
-      - Dockerfile
-      - go.mod
-      - go.sum
-  pull_request:
-    paths-ignore:
-      - .github/workflows/ci.yml
-      - cmd/**
-      - internal/**
-      - pkg/**
-      - .dockerignore
-      - .golangci.yml
-      - Dockerfile
-      - go.mod
-      - go.sum
-
+on: workflow_dispatch
 jobs:
   verify:
     runs-on: ubuntu-latest
