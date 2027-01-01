@@ -71,6 +71,7 @@ type NetLinker interface {
 type Router interface {
 	RouteList(family uint8) (routes []netlink.Route, err error)
 	RouteAdd(route netlink.Route) error
+	RouteDel(route netlink.Route) error
 	RouteReplace(route netlink.Route) error
 }
 
@@ -90,8 +91,7 @@ type Linker interface {
 }
 
 type DNSLoop interface {
-	ApplyStatus(ctx context.Context, status models.LoopStatus) (
-		outcome string, err error)
+	OnInternet(ctx context.Context)
 	GetSettings() (settings settings.DNS)
 }
 

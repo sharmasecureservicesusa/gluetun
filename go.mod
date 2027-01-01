@@ -4,12 +4,12 @@ go 1.27
 
 require (
 	github.com/ProtonMail/go-srp v0.0.7
-	github.com/amnezia-vpn/amneziawg-go/v3 v3.0.3
+	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20261221
 	github.com/breml/rootcerts v0.3.9
 	github.com/fatih/color v1.19.0
 	github.com/jsimonetti/rtnetlink v1.4.2
-	github.com/klauspost/compress v1.20.5
-	github.com/klauspost/pgzip v1.3.0
+	github.com/klauspost/compress v1.21.0
+	github.com/klauspost/pgzip v1.3.1
 	github.com/mdlayher/genetlink v1.4.0
 	github.com/mdlayher/netlink v1.11.2
 	github.com/miekg/dns v1.1.74
@@ -17,7 +17,7 @@ require (
 	github.com/pquerna/otp v1.5.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
-	github.com/qdm12/dns/v2 v2.0.0-rc9.0.20261204032636-68c7c3c59cdd
+	github.com/qdm12/dns/v2 v2.0.0-rc9.0.20261228025101-9302d28b575e
 	github.com/qdm12/gluetun-servers v0.5.0
 	github.com/qdm12/goservices v0.1.1-0.20251104135713-6bee97bd4978
 	github.com/qdm12/gosettings v0.5.0
@@ -32,8 +32,8 @@ require (
 	github.com/youmark/pkcs8 v0.0.0-20201027041543-1326539a0a0a
 	go.uber.org/mock v0.6.0
 	golang.org/x/net v0.63.0
-	golang.org/x/sys v0.50.0
-	golang.org/x/text v0.44.0
+	golang.org/x/sys v0.51.0
+	golang.org/x/text v0.45.0
 	golang.zx2c4.com/wireguard v0.0.0-20260522210424-ecfc5a8d5446
 	golang.zx2c4.com/wireguard/wgctrl v0.0.0-20230429144221-925a1e7659e6
 	google.golang.org/protobuf v1.36.12

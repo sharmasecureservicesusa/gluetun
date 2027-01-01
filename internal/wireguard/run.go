@@ -17,7 +17,8 @@ import (
 // Run runs the wireguard interface and waits until the context is done, then it cleans up the
 // interface and returns any error that occurred during setup or waiting. It sends an error to
 // waitError if any error occurs during setup or waiting, otherwise it sends nil when the context
-// is done. It sends a signal to ready when the setup is complete and the interface is ready to use.
+// is done. It sends a signal to ready when the setup is complete and the interface is ready to use,
+// unless the context is done.
 // See https://git.zx2c4.com/wireguard-go/tree/main.go
 func (w *Wireguard) Run(ctx context.Context, waitError chan<- error, ready chan<- struct{}) {
 	kernelSupported, err := w.netlink.IsWireguardSupported()
@@ -58,11 +59,12 @@ func (w *Wireguard) Run(ctx context.Context, waitError chan<- error, ready chan<
 	}
 
 	setup := func(ctx context.Context, cleanups *cleanup.Cleanups) (
-		linkIndex uint32, waitAndCleanup func() error, err error,
+		linkIndex uint32, waitAndCleanup, postConfigure func() error, err error,
 	) {
-		return setupFunction(ctx,
+		linkIndex, waitAndCleanup, err = setupFunction(ctx,
 			w.settings.InterfaceName, w.netlink, w.settings.MTU,
 			*w.settings.GSO, cleanups, w.logger)
+		return linkIndex, waitAndCleanup, nil, err
 	}
 
 	Run(ctx, waitError, ready, setup, w.settings, w.netlink, w.logger)
@@ -70,7 +72,7 @@ func (w *Wireguard) Run(ctx context.Context, waitError chan<- error, ready chan<
 
 func Run(ctx context.Context, waitError chan<- error, ready chan<- struct{},
 	setup func(ctx context.Context, cleanups *cleanup.Cleanups) (
-		linkIndex uint32, waitAndCleanup func() error, err error),
+		linkIndex uint32, waitAndCleanup, postConfigure func() error, err error),
 	settings Settings, netlinker NetLinker, logger Logger,
 ) {
 	client, err := wgctrl.New()
@@ -84,7 +86,7 @@ func Run(ctx context.Context, waitError chan<- error, ready chan<- struct{},
 
 	defer cleanups.Cleanup(logger)
 
-	linkIndex, waitAndCleanup, err := setup(ctx, &cleanups)
+	linkIndex, waitAndCleanup, postConfigure, err := setup(ctx, &cleanups)
 	if err != nil {
 		waitError <- err
 		return
@@ -101,6 +103,13 @@ func Run(ctx context.Context, waitError chan<- error, ready chan<- struct{},
 	if err != nil {
 		waitError <- fmt.Errorf("configuring interface: %w", err)
 		return
+	}
+	if postConfigure != nil {
+		err = postConfigure()
+		if err != nil {
+			waitError <- fmt.Errorf("applying post-configuration: %w", err)
+			return
+		}
 	}
 
 	err = netlinker.LinkSetUp(linkIndex)
@@ -119,7 +128,14 @@ func Run(ctx context.Context, waitError chan<- error, ready chan<- struct{},
 		return
 	}
 
-	// The IP rules must be removed last, after the link is deleted
+	err = addUnreachableRoutes(settings.AllowedIPs, settings.FirewallMark,
+		netlinker, &cleanups)
+	if err != nil {
+		waitError <- fmt.Errorf("adding unreachable routes: %w", err)
+		return
+	}
+
+	// The IP rules must be removed after the link is deleted
 	// together with its addresses. Otherwise, once a rule is removed,
 	// packets of connections established through the tunnel would be
 	// routed out of the default route interface, with the tunnel
@@ -148,7 +164,12 @@ func Run(ctx context.Context, waitError chan<- error, ready chan<- struct{},
 	}
 
 	cleanups.Add("removing IPv4 rule", ruleCleanupOrder, ruleCleanup)
-	ready <- struct{}{}
+
+	select {
+	case ready <- struct{}{}:
+	case <-ctx.Done():
+		// The VPN loop no longer receives from ready when it is stopping.
+	}
 
 	waitError <- waitAndCleanup()
 }

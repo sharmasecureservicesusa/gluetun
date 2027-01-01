@@ -57,9 +57,6 @@ type ServerSelection struct {
 	// StreamOnly is true if VPN servers not for streaming should
 	// be filtered. This is used with ProtonVPN and VPNUnlimited.
 	StreamOnly *bool `json:"stream_only"`
-	// MultiHopOnly is true if VPN servers that are not multihop
-	// should be filtered. This is used with Surfshark.
-	MultiHopOnly *bool `json:"multi_hop_only"`
 	// PortForwardOnly is true if VPN servers that don't support
 	// port forwarding should be filtered. This is used with PIA
 	// and ProtonVPN.
@@ -182,6 +179,20 @@ func validateServerFilters(settings ServerSelection, filterChoices models.Filter
 		return fmt.Errorf("the ISP specified is not valid: %w", err)
 	}
 
+	if vpnServiceProvider == providers.Custom {
+		switch len(settings.Hostnames) {
+		case 0:
+		case 1:
+			// Allow a single hostname to be specified for the custom provider in case
+			// the user wants to use VPN server side port forwarding with PIA
+			// which uses the hostname for TLS verification.
+			filterChoices.Hostnames = settings.Hostnames
+		default:
+			return fmt.Errorf("hostname is not valid: "+
+				"%d hostnames specified instead of 0 or 1 for the custom provider",
+				len(settings.Hostnames))
+		}
+	}
 	err = atLeastOneIsOneOfCaseInsensitive(settings.Hostnames, filterChoices.Hostnames, warner)
 	if err != nil {
 		return fmt.Errorf("the hostname specified is not valid: %w", err)
@@ -275,8 +286,6 @@ func validateFeatureFilters(settings ServerSelection, vpnServiceProvider string)
 	case *settings.StreamOnly &&
 		!helpers.IsOneOf(vpnServiceProvider, providers.Protonvpn, providers.VPNUnlimited):
 		return errors.New("stream only filter is not supported")
-	case *settings.MultiHopOnly && vpnServiceProvider != providers.Surfshark:
-		return errors.New("multi hop only filter is not supported")
 	// PureVPN servers advertise port forwarding, but gluetun does not negotiate
 	// the forwarded port with them: it has to be enabled outside of gluetun,
 	// for example on the PureVPN website. The filter only keeps servers which
@@ -313,7 +322,6 @@ func (ss *ServerSelection) copy() (copied ServerSelection) {
 		SecureCoreOnly:  gosettings.CopyPointer(ss.SecureCoreOnly),
 		TorOnly:         gosettings.CopyPointer(ss.TorOnly),
 		PortForwardOnly: gosettings.CopyPointer(ss.PortForwardOnly),
-		MultiHopOnly:    gosettings.CopyPointer(ss.MultiHopOnly),
 		OpenVPN:         ss.OpenVPN.copy(),
 		Wireguard:       ss.Wireguard.copy(),
 	}
@@ -336,7 +344,6 @@ func (ss *ServerSelection) overrideWith(other ServerSelection) {
 	ss.StreamOnly = gosettings.OverrideWithPointer(ss.StreamOnly, other.StreamOnly)
 	ss.SecureCoreOnly = gosettings.OverrideWithPointer(ss.SecureCoreOnly, other.SecureCoreOnly)
 	ss.TorOnly = gosettings.OverrideWithPointer(ss.TorOnly, other.TorOnly)
-	ss.MultiHopOnly = gosettings.OverrideWithPointer(ss.MultiHopOnly, other.MultiHopOnly)
 	ss.PortForwardOnly = gosettings.OverrideWithPointer(ss.PortForwardOnly, other.PortForwardOnly)
 	ss.OpenVPN.overrideWith(other.OpenVPN)
 	ss.Wireguard.overrideWith(other.Wireguard)
@@ -351,7 +358,6 @@ func (ss *ServerSelection) setDefaults(vpnProvider string, portForwardingEnabled
 	ss.StreamOnly = gosettings.DefaultPointer(ss.StreamOnly, false)
 	ss.SecureCoreOnly = gosettings.DefaultPointer(ss.SecureCoreOnly, false)
 	ss.TorOnly = gosettings.DefaultPointer(ss.TorOnly, false)
-	ss.MultiHopOnly = gosettings.DefaultPointer(ss.MultiHopOnly, false)
 	defaultPortForwardOnly := portForwardingEnabled &&
 		helpers.IsOneOf(vpnProvider, providers.PrivateInternetAccess, providers.Protonvpn)
 	ss.PortForwardOnly = gosettings.DefaultPointer(ss.PortForwardOnly, defaultPortForwardOnly)
@@ -427,10 +433,6 @@ func (ss ServerSelection) toLinesNode() (node *gotree.Node) {
 		node.Appendf("Tor only servers: yes")
 	}
 
-	if *ss.MultiHopOnly {
-		node.Appendf("Multi-hop only servers: yes")
-	}
-
 	if *ss.PortForwardOnly {
 		node.Appendf("Port forwarding only servers: yes")
 	}
@@ -489,12 +491,6 @@ func (ss *ServerSelection) read(r *reader.Reader,
 
 	// VPNSecure only
 	ss.PremiumOnly, err = r.BoolPtr("PREMIUM_ONLY")
-	if err != nil {
-		return err
-	}
-
-	// Surfshark only
-	ss.MultiHopOnly, err = r.BoolPtr("MULTIHOP_ONLY")
 	if err != nil {
 		return err
 	}

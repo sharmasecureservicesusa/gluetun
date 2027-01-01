@@ -30,7 +30,7 @@ type PublicIP struct {
 
 type PublicIPAPI struct {
 	// Name is the name of the public ip API service.
-	// It can be "cloudflare", "ifconfigco", "ip2location" or "ipinfo".
+	// It can be "cloudflare", "ifconfigco", "internetdata", "ip2location" or "ipinfo".
 	Name string
 	// Token is the token to use for the public ip API service.
 	Token string
@@ -138,7 +138,7 @@ func (p *PublicIP) read(r *reader.Reader, warner Warner) (err error) {
 
 	apiNames := r.CSV("PUBLICIP_API")
 	if len(apiNames) > 0 {
-		apiTokens := r.CSV("PUBLICIP_API_TOKEN")
+		apiTokens := r.CSV("PUBLICIP_API_TOKEN", reader.ForceLowercase(false))
 		p.APIs = make([]PublicIPAPI, len(apiNames))
 		for i := range apiNames {
 			p.APIs[i].Name = apiNames[i]

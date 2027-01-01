@@ -1,4 +1,11 @@
-//go:build linux
+//go:build linux && integration
+
+// The test of this file is part of the integration build, even though it does
+// not need the network of a VPN tunnel, because it sends its probes to public
+// resolvers of the Internet: 1.1.1.1, 8.8.8.8 and Quad6. It is the sibling of
+// Test_runTest_remote, which the same reasoning moved out of the unit tests.
+// The unit tests of the package run in a private network namespace, where no
+// route reaches these addresses, and where the test would only skip.
 
 package tcp
 
@@ -8,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qdm12/gluetun/internal/firewall/firewalltest"
 	"github.com/qdm12/gluetun/internal/netlink"
 	"github.com/qdm12/gluetun/internal/pmtud/constants"
+	"github.com/qdm12/gluetun/internal/testcapabilities"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -17,7 +26,7 @@ import (
 func Test_findHighestMSSDestination(t *testing.T) {
 	t.Parallel()
 
-	skipUnlessRawNetworking(t)
+	testcapabilities.SkipWithoutRawNetworking(t)
 
 	netlinker := netlink.New(&noopLogger{})
 	defaultMTU, err := findDefaultRouteMTU(netlinker)
@@ -49,7 +58,7 @@ func Test_findHighestMSSDestination(t *testing.T) {
 		netip.AddrPortFrom(netip.MustParseAddr("2001:4860:4860::8888"), 443),
 	}
 	const timeout = time.Second
-	fw := getFirewall(t)
+	fw := firewalltest.New(t)
 	logger := &noopLogger{}
 
 	dst, mss, err := findHighestMSSDestination(t.Context(), familyToFD, dsts,

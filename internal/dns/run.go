@@ -3,24 +3,11 @@ package dns
 import (
 	"context"
 
-	"github.com/qdm12/dns/v2/pkg/nameserver"
 	"github.com/qdm12/gluetun/internal/constants"
 )
 
 func (l *Loop) Run(ctx context.Context, done chan<- struct{}) {
 	defer close(done)
-
-	var err error
-	settings := l.GetSettings()
-	l.localResolvers, err = nameserver.GetPrivateDNSServers(nameserver.SettingsPrivateDNS{
-		PublicCIDRsAsLocal:      settings.PublicNameserverCIDRsAsLocal,
-		ExcludeOwnIPv4Addresses: true,
-		ExcludeOwnIPv6Addresses: true,
-	})
-	if err != nil {
-		l.logger.Error("getting private DNS servers: " + err.Error())
-		return
-	}
 
 	select {
 	case <-l.start:
@@ -29,21 +16,17 @@ func (l *Loop) Run(ctx context.Context, done chan<- struct{}) {
 	}
 
 	for ctx.Err() == nil {
-		// Upper scope variables for the DNS forwarder server only
-		// Their values are to be used if DOT=off
+		// Upper scope variable for the DNS forwarder server only,
+		// holding the channel of unexpected server errors.
 		var runError <-chan error
 
 		for {
-			settings = l.GetSettings()
+			settings := l.GetSettings()
 			var err error
-			if *settings.ServerEnabled { //nolint:nestif
+			if *settings.ServerEnabled {
 				runError, err = l.setupServer(ctx, settings)
 				if err == nil {
 					l.logger.Infof("ready and using DNS server with %s upstream resolvers", settings.UpstreamType)
-					err = l.updateFiles(ctx, settings)
-					if err != nil {
-						l.logger.Warn("downloading block lists failed, skipping: " + err.Error())
-					}
 					break
 				}
 			} else {
@@ -54,7 +37,7 @@ func (l *Loop) Run(ctx context.Context, done chan<- struct{}) {
 				}
 			}
 
-			l.signalOrSetStatus(constants.Crashed)
+			l.signalOrSetStatus(ctx, constants.Crashed)
 			if ctx.Err() != nil {
 				return
 			}
@@ -62,11 +45,9 @@ func (l *Loop) Run(ctx context.Context, done chan<- struct{}) {
 		}
 
 		l.backoffTime = defaultBackoffTime
-		l.signalOrSetStatus(constants.Running)
+		l.signalOrSetStatus(ctx, constants.Running)
 
 		l.userTrigger = false
-
-		l.checkResolvers(ctx, *settings.ResolversCheck)
 
 		exitLoop := l.runWait(ctx, runError)
 		if exitLoop {
@@ -92,6 +73,7 @@ func (l *Loop) runWait(ctx context.Context, runError <-chan error) (exitLoop boo
 			l.logger.Info("starting")
 			return false
 		case err := <-runError: // unexpected error
+			l.removeDNSPortRedirect()
 			l.statusManager.SetStatus(constants.Crashed)
 			l.logAndWait(ctx, err)
 			return false
@@ -100,6 +82,7 @@ func (l *Loop) runWait(ctx context.Context, runError <-chan error) (exitLoop boo
 }
 
 func (l *Loop) stopServerIfAny() {
+	defer l.removeDNSPortRedirect()
 	if l.server == nil {
 		return
 	}
@@ -107,4 +90,18 @@ func (l *Loop) stopServerIfAny() {
 	if stopErr != nil {
 		l.logger.Error("stopping server: " + stopErr.Error())
 	}
+}
+
+func (l *Loop) removeDNSPortRedirect() {
+	if l.redirectedDNSPort == 0 {
+		return
+	}
+	const defaultDNSPort = 53
+	const removeRedirectionPort = 0 // A zero destination port removes the redirection.
+	err := l.portRedirector.RedirectPort(context.Background(), "*", defaultDNSPort, removeRedirectionPort)
+	if err != nil {
+		l.logger.Error("removing DNS port redirection: " + err.Error())
+		return
+	}
+	l.redirectedDNSPort = 0
 }

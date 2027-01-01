@@ -17,6 +17,7 @@ import (
 
 	_ "github.com/breml/rootcerts"
 	"github.com/qdm12/dns/v2/pkg/doh"
+	"github.com/qdm12/dns/v2/pkg/nameserver"
 	dnsprovider "github.com/qdm12/dns/v2/pkg/provider"
 	"github.com/qdm12/gluetun/internal/alpine"
 	"github.com/qdm12/gluetun/internal/boringpoll"
@@ -27,6 +28,7 @@ import (
 	"github.com/qdm12/gluetun/internal/configuration/sources/secrets"
 	"github.com/qdm12/gluetun/internal/constants"
 	copenvpn "github.com/qdm12/gluetun/internal/constants/openvpn"
+	cvpn "github.com/qdm12/gluetun/internal/constants/vpn"
 	"github.com/qdm12/gluetun/internal/dns"
 	"github.com/qdm12/gluetun/internal/firewall"
 	"github.com/qdm12/gluetun/internal/healthcheck"
@@ -207,6 +209,32 @@ func _main(ctx context.Context, buildInfo models.BuildInformation,
 	logger.Patch(log.SetLevel(logLevel))
 	netLinker.PatchLoggerLevel(logLevel)
 
+	// Record the DNS resolvers local to this network namespace, before the resolv
+	// configuration file is changed below. The internal DNS server uses them to
+	// resolve local names, for example the Docker embedded DNS server.
+	localResolvers, err := nameserver.GetPrivateDNSServers(nameserver.SettingsPrivateDNS{
+		PublicCIDRsAsLocal:      allSettings.DNS.PublicNameserverCIDRsAsLocal,
+		ExcludeOwnIPv4Addresses: true,
+		ExcludeOwnIPv6Addresses: true,
+	})
+	if err != nil {
+		logger.Warn("getting private DNS servers: " + err.Error())
+	}
+
+	// Make the internal DNS server the system wide one, before the firewall is
+	// enabled and before anything slow is done. The container network DNS server
+	// forwards queries to the DNS server of the host, which is outside of this
+	// network namespace and therefore outside of the VPN tunnel.
+	// See https://github.com/qdm12/gluetun/issues/3607
+	err = dns.UseDNSSystemWide("/etc/resolv.conf", []netip.Addr(nil))
+	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			logger.Warn("cannot set internal DNS system wide: " + err.Error())
+		} else {
+			return fmt.Errorf("using internal DNS server system wide: %w", err)
+		}
+	}
+
 	routingLogger := logger.New(log.SetComponent("routing"))
 	routingConf := routing.New(netLinker, routingLogger)
 
@@ -224,8 +252,11 @@ func _main(ctx context.Context, buildInfo models.BuildInformation,
 	iptablesLogger := logger.New(log.SetComponent("iptables"), log.SetLevel(iptablesLogLevel))
 
 	firewallLogger := logger.New(log.SetComponent("firewall"))
+	// Gluetun is the only process changing the rules of the network namespace it
+	// runs in, so no advisory file lock is needed to wait for the other processes.
+	const lockFilePath = ""
 	firewallConf, err := firewall.NewConfig(ctx, firewallLogger, iptablesLogger, cmder,
-		netLinker, defaultRoutes, localNetworks)
+		netLinker, defaultRoutes, localNetworks, lockFilePath)
 	if err != nil {
 		return err
 	}
@@ -270,9 +301,26 @@ func _main(ctx context.Context, buildInfo models.BuildInformation,
 	httpClient := &http.Client{Timeout: clientTimeout}
 	// Create configurators
 	alpineConf := alpine.New()
+	openvpnPUID, openvpnPGID := puid, pgid
+	if allSettings.VPN.Type == cvpn.OpenVPN {
+		const defaultUsername = "nonrootuser"
+		processUser, err := alpineConf.CreateUser(defaultUsername, puid, pgid)
+		switch {
+		case errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS):
+			logger.Warn("creating user: " + err.Error() + "; running OpenVPN as root")
+			processUser = "root"
+			openvpnPUID, openvpnPGID = 0, 0
+		case err != nil:
+			return fmt.Errorf("creating user: %w", err)
+		case processUser != defaultUsername:
+			logger.Info("using existing username " + processUser + " corresponding to user id " + fmt.Sprint(puid))
+		}
+		allSettings.VPN.OpenVPN.ProcessUser = processUser
+	}
+
 	ovpnConf := openvpn.New(
 		logger.New(log.SetComponent("openvpn configurator")),
-		cmder, puid, pgid,
+		cmder, openvpnPUID, openvpnPGID,
 	)
 	ovpnVersion := ovpnConf.Version27
 	if allSettings.VPN.OpenVPN.Version == copenvpn.Openvpn25 {
@@ -298,16 +346,6 @@ func _main(ctx context.Context, buildInfo models.BuildInformation,
 	if err != nil {
 		return fmt.Errorf("creating directories: %w", err)
 	}
-
-	const defaultUsername = "nonrootuser"
-	nonRootUsername, err := alpineConf.CreateUser(defaultUsername, puid, pgid)
-	if err != nil {
-		return fmt.Errorf("creating user: %w", err)
-	}
-	if nonRootUsername != defaultUsername {
-		logger.Info("using existing username " + nonRootUsername + " corresponding to user id " + fmt.Sprint(puid))
-	}
-	allSettings.VPN.OpenVPN.ProcessUser = nonRootUsername
 
 	if err := routingConf.Setup(); err != nil {
 		if strings.Contains(err.Error(), "operation not permitted") {
@@ -344,7 +382,7 @@ func _main(ctx context.Context, buildInfo models.BuildInformation,
 	} // TODO move inside firewall?
 
 	// Shutdown settings
-	const totalShutdownTimeout = 3 * time.Second
+	const totalShutdownTimeout = 4 * time.Second
 	const defaultShutdownTimeout = 400 * time.Millisecond
 	defaultShutdownOnSuccess := func(goRoutineName string) {
 		logger.Info(goRoutineName + ": terminated ✔️")
@@ -390,7 +428,7 @@ func _main(ctx context.Context, buildInfo models.BuildInformation,
 
 	dnsLogger := logger.New(log.SetComponent("dns"))
 	dnsLooper, err := dns.NewLoop(allSettings.DNS, httpClient,
-		dnsLogger, localNetworksToPrefixes(localNetworks))
+		dnsLogger, localNetworksToPrefixes(localNetworks), localResolvers, firewallConf)
 	if err != nil {
 		return fmt.Errorf("creating DNS loop: %w", err)
 	}
@@ -398,9 +436,14 @@ func _main(ctx context.Context, buildInfo models.BuildInformation,
 	dnsHandler, dnsCtx, dnsDone := goshutdown.NewGoRoutineHandler(
 		"dns", goroutine.OptionTimeout(defaultShutdownTimeout),
 	)
-	// wait for dnsLooper.Restart or its ticker launched with RunRestartTicker
 	go dnsLooper.Run(dnsCtx, dnsDone)
 	otherGroupHandler.Add(dnsHandler)
+	// Start the DNS server right away, before the VPN tunnel is up, so that it
+	// answers queries from the moment the resolv configuration file points to it.
+	// The block lists are loaded later, once the VPN tunnel is up.
+	// The firewall prevents any leak in any case, so it is not an issue for the
+	// DNS server to be started here.
+	_, _ = dnsLooper.ApplyStatus(ctx, constants.Running)
 
 	dnsTickerHandler, dnsTickerCtx, dnsTickerDone := goshutdown.NewGoRoutineHandler(
 		"dns ticker", goroutine.OptionTimeout(defaultShutdownTimeout),
@@ -470,8 +513,9 @@ func _main(ctx context.Context, buildInfo models.BuildInformation,
 		providers, storage, boringPoll, allSettings.Health, healthChecker, healthcheckServer,
 		ovpnConf, netLinker, firewallConf, routingConf, portForwardLooper, cmder, publicIPLooper,
 		dnsLooper, vpnLogger, httpClient, buildInfo, *allSettings.Version.Enabled)
+	const vpnShutdownTimeout = 4 * time.Second // OpenVPN can take up to 3 seconds to exit
 	vpnHandler, vpnCtx, vpnDone := goshutdown.NewGoRoutineHandler(
-		"vpn", goroutine.OptionTimeout(time.Second),
+		"vpn", goroutine.OptionTimeout(vpnShutdownTimeout),
 	)
 	go vpnLooper.Run(vpnCtx, vpnDone)
 
@@ -508,6 +552,12 @@ func _main(ctx context.Context, buildInfo models.BuildInformation,
 	)
 	go httpProxyLooper.Run(httpProxyCtx, httpProxyDone)
 	otherGroupHandler.Add(httpProxyHandler)
+	if *allSettings.HTTPProxy.Enabled {
+		_, err = httpProxyLooper.ApplyStatus(ctx, constants.Running)
+		if err != nil {
+			logger.Warnf("starting http proxy: %s", err)
+		}
+	}
 
 	shadowsocksLooper := shadowsocks.NewLoop(allSettings.Shadowsocks,
 		logger.New(log.SetComponent("shadowsocks")))
@@ -541,7 +591,13 @@ func _main(ctx context.Context, buildInfo models.BuildInformation,
 
 	// Start VPN for the first time in a blocking call
 	// until the VPN is launched
-	_, _ = vpnLooper.ApplyStatus(ctx, constants.Running) // TODO option to disable with variable
+	_, err = vpnLooper.ApplyStatus(ctx, constants.Running) // TODO option to disable with variable
+	if err != nil {
+		// Only possible with a done context: the loop returned without taking
+		// the start signal, which means the program is shutting down. Keep on
+		// going so the shutdown sequence runs and exits with code 0.
+		logger.Warnf("starting vpn: %s", err)
+	}
 
 	stoppers := []goservices.Stopper{
 		portForwardLooper, publicIPLooper, socks5Loop, metricsServer,
@@ -602,7 +658,7 @@ func createDirectories() error {
 	case errors.Is(err, os.ErrNotExist):
 		// TODO v4: remove world permission (0770 or 2770)
 		// TODO v4: chown root:PGID for sharing with nonrootuser
-		const tmpPermission = fs.FileMode(0o774)
+		const tmpPermission = fs.FileMode(0o775)
 		err = os.MkdirAll("/tmp/gluetun", tmpPermission)
 		if err != nil {
 			return fmt.Errorf("creating /tmp/gluetun: %w", err)

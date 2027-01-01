@@ -13,10 +13,15 @@ type PortForwardObjects struct {
 	// Gateway is the VPN gateway IP address, used by Private Internet Access
 	// and ProtonVPN.
 	Gateway netip.Addr
+	// Interface is the VPN network interface name.
+	Interface string
 	// InternalIP is the VPN internal IP address assigned, used by PrivateVPN.
 	InternalIP netip.Addr
 	// Client is used to query the VPN gateway for Private Internet Access.
 	Client *http.Client
+	// ServerIP is the VPN server IP address, used by Private Internet Access
+	// to find the server name and hostname if they are not set.
+	ServerIP netip.Addr
 	// ServerName is used by Private Internet Access for port forwarding.
 	ServerName string
 	// Hostname is used by Private Internet Access for port forwarding TLS verification.

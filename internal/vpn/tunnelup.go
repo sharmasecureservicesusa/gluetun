@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qdm12/gluetun/internal/configuration/settings"
 	"github.com/qdm12/gluetun/internal/constants"
 	"github.com/qdm12/gluetun/internal/constants/vpn"
 	"github.com/qdm12/gluetun/internal/netlink"
@@ -84,7 +85,9 @@ func (l *Loop) onTunnelUp(ctx, loopCtx context.Context, data tunnelUpData) {
 		}
 	}
 
-	_, _ = l.dnsLooper.ApplyStatus(ctx, constants.Running)
+	// The DNS server has been started at program start; it now has internet
+	// connectivity to download its block lists.
+	l.dnsLooper.OnInternet(ctx)
 
 	<-l.healthDone // make sure the health checker is stopped before restarting it
 	icmpTargetIPs := l.healthSettings.ICMPTargetIPs
@@ -188,8 +191,27 @@ func (l *Loop) restartVPN(ctx context.Context, healthErr error) {
 	l.logger.Warnf("restarting VPN because it failed to pass the healthcheck: %s", healthErr)
 	l.logger.Info("👉 See https://github.com/qdm12/gluetun-wiki/blob/main/faq/healthcheck.md")
 	l.logger.Info("DO NOT OPEN AN ISSUE UNLESS YOU HAVE READ AND TRIED EVERY POSSIBLE SOLUTION")
-	_, _ = l.ApplyStatus(ctx, constants.Stopped)
-	_, _ = l.ApplyStatus(ctx, constants.Running)
+	_, err := l.ApplyStatus(ctx, constants.Stopped)
+	if err != nil {
+		l.logger.Warnf("restarting vpn: %s", err)
+		return
+	}
+	_, err = l.ApplyStatus(ctx, constants.Running)
+	if err != nil {
+		l.logger.Warnf("restarting vpn: %s", err)
+	}
+}
+
+// isPMTUDEnabled returns false if the user specifies a custom MTU.
+func isPMTUDEnabled(settings settings.VPN) bool {
+	switch settings.Type {
+	case vpn.AmneziaWg:
+		return *settings.AmneziaWg.Wireguard.MTU == 0
+	case vpn.Wireguard:
+		return *settings.Wireguard.MTU == 0
+	default:
+		return true
+	}
 }
 
 func updateToMaxMTU(ctx context.Context, vpnInterface string,
